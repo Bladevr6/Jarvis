@@ -255,8 +255,8 @@ views:
             name: Jarvis
             icon: mdi:robot-outline
 
-          # Parler à Jarvis (page web sur la tablette). Remplacer l'adresse AUX DEUX ENDROITS ci-dessous par
-          # celle qu'affiche "tailscale serve status" sur le Pi (du genre https://jarvis.xxxx.ts.net/)
+          # Parler à Jarvis (page web sur la tablette). L'adresse (AUX DEUX ENDROITS ci-dessous) est celle
+          # qu'affiche "tailscale serve status" sur le Pi ; elle ne répond qu'aux appareils connectés à Tailscale.
           - type: custom:bubble-card
             card_type: button
             button_type: name
@@ -264,11 +264,11 @@ views:
             icon: mdi:microphone-message
             tap_action:
               action: url
-              url_path: https://jarvis.TAILNET.ts.net/
+              url_path: https://jarvis.taila6b57b.ts.net/
             button_action:
               tap_action:
                 action: url
-                url_path: https://jarvis.TAILNET.ts.net/
+                url_path: https://jarvis.taila6b57b.ts.net/
             styles: |
               .bubble-button-card-container {
                 background: linear-gradient(90deg, rgba(56,189,248,0.35), rgba(79,124,255,0.35)) !important;
