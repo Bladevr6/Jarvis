@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import requests
@@ -67,7 +68,8 @@ def load_env():
 class HA:
     """Home Assistant : API web pour les formulaires de réglage, WebSocket pour le reste."""
 
-    def __init__(self):
+    def __init__(self, fermeture):
+        self.fermeture = fermeture   # referme la liaison WebSocket à la fin du script
         self.url = os.environ.get("HA_URL", "http://127.0.0.1:8123").rstrip("/")
         self.token = os.environ.get("HA_TOKEN", "")
         self.refus = "Home Assistant refuse le jeton HA_TOKEN du config.env."
@@ -84,7 +86,8 @@ class HA:
 
     def cmd(self, type_, **data):
         if self.ws is None:   # max_size=None : la liste des entités d'une maison dépasse vite 1 Mo
-            self.ws = connect(self.url.replace("http", "ws", 1) + "/api/websocket", max_size=None, open_timeout=30)
+            self.ws = self.fermeture.enter_context(
+                connect(self.url.replace("http", "ws", 1) + "/api/websocket", max_size=None, open_timeout=30))
             self.ws.recv(timeout=30)
             self.ws.send(json.dumps({"type": "auth", "access_token": self.token}))
             if json.loads(self.ws.recv(timeout=30))["type"] != "auth_ok":
@@ -288,20 +291,21 @@ def main():
         sys.exit("Usage : python3 assist_setup.py [--etat]")
     try:
         load_env()
-        ha = HA()
-        if not ha.token:
-            raise Arret("HA_TOKEN manque dans config.env.")
-        version = ha.rest("GET", "/api/config")["version"]
-        ha.refus = ("Le jeton HA_TOKEN du config.env n'appartient pas à un administrateur de Home Assistant : "
-                    "créez-le depuis le profil d'un compte administrateur.")
-        if tuple(int(x) for x in version.split(".")[:2]) < (2026, 3):
-            raise Arret(f"Home Assistant {version} est trop ancien : il faut la version 2026.3 ou plus récente "
-                        "(c'est elle qui apporte l'écoute et la voix OpenAI).")
-        if seulement_etat:
-            etat(ha, version)
-        else:
-            print(f"✓ Home Assistant {version} joint")
-            regler(ha)
+        with ExitStack() as fermeture:
+            ha = HA(fermeture)
+            if not ha.token:
+                raise Arret("HA_TOKEN manque dans config.env.")
+            version = ha.rest("GET", "/api/config")["version"]
+            ha.refus = ("Le jeton HA_TOKEN du config.env n'appartient pas à un administrateur de Home Assistant : "
+                        "créez-le depuis le profil d'un compte administrateur.")
+            if tuple(int(x) for x in version.split(".")[:2]) < (2026, 3):
+                raise Arret(f"Home Assistant {version} est trop ancien : il faut la version 2026.3 ou plus récente "
+                            "(c'est elle qui apporte l'écoute et la voix OpenAI).")
+            if seulement_etat:
+                etat(ha, version)
+            else:
+                print(f"✓ Home Assistant {version} joint")
+                regler(ha)
     except (Arret, requests.RequestException, WebSocketException, OSError, TimeoutError) as e:
         message = str(e) if isinstance(e, Arret) else (
             f"Home Assistant ne répond pas à l'adresse {os.environ.get('HA_URL', 'http://127.0.0.1:8123')} "
