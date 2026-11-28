@@ -23,6 +23,8 @@ LIST_DOMAINS = set(ALLOWED_SERVICES) | {"weather", "sensor", "binary_sensor", "c
                                          "camera", "person", "device_tracker", "todo", "input_boolean",
                                          "automation", "zone", "sun"}
 MAX_LINES = 60
+GARAGE_SAFE_SERVICES = {"close_cover", "stop_cover"}
+TARGET_KEYS = {"entity_id", "device_id", "area_id", "floor_id", "label_id"}
 
 
 def _ha(method, path, payload=None):
@@ -72,13 +74,16 @@ def commander(domaine, service, entity_id, donnees=None, confirme=False):
     if service not in ALLOWED_SERVICES.get(domaine, set()):
         return {"erreur": f"service {domaine}.{service} non autorisé"}
     ids = [entity_id] if isinstance(entity_id, str) else list(entity_id)
+    ids = [str(i).strip().lower() for i in ids]   # Home Assistant met lui-même les entity_id en minuscules
     if not ids or not all(i.startswith(domaine + ".") for i in ids):
         return {"erreur": "entity_id ne correspond pas au domaine"}
-    if (domaine == "cover" and service == "open_cover" and any("garage" in i for i in ids)
+    # Garage : seuls fermer et arrêter passent (ouvrir, régler une position... sont refusés)
+    if (domaine == "cover" and service not in GARAGE_SAFE_SERVICES and any("garage" in i for i in ids)
             and os.environ.get("ALLOW_GARAGE_OPEN", "0") != "1"):
         return {"erreur": "L'ouverture du garage par la voix est désactivée par sécurité. "
                           "Utilise la télécommande ou l'application."}
-    payload = dict(donnees or {})
+    # Les cibles viennent uniquement de entity_id : pas de pièce, d'étage ou d'étiquette glissés dans donnees
+    payload = {k: v for k, v in (donnees if isinstance(donnees, dict) else {}).items() if k not in TARGET_KEYS}
     payload["entity_id"] = ids
     _ha("POST", f"/api/services/{domaine}/{service}", payload)
     return {"ok": True, "appareils": len(ids)}

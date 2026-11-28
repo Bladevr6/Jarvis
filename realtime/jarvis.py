@@ -285,7 +285,7 @@ class Conversation:
             "type": "session.update",
             "session": {
                 "type": "realtime",
-                "model": env("REALTIME_MODEL", "gpt-realtime-mini"),
+                "model": env("REALTIME_MODEL", "gpt-realtime"),
                 "output_modalities": ["audio"],
                 "instructions": INSTRUCTIONS.format(date=date, inventaire=inventaire),
                 "audio": {

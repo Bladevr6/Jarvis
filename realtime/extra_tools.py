@@ -179,10 +179,17 @@ def minuteur(minutes=0, heure="", nom="minuteur", message=""):
 
 def annuler_minuteur(nom=""):
     cibles = [nom] if nom else list(_timers)
+    annules = []
     for n in cibles:
-        if n in _timers:
-            _timers.pop(n).cancel()
-    return {"ok": True, "annules": cibles, "restants": list(_timers)}
+        t = _timers.pop(n, None)
+        if t:
+            t.cancel()
+            annules.append(n)
+    if not annules:
+        return {"erreur": "aucun minuteur annulé", "minuteurs_en_cours": list(_timers),
+                "note": "un minuteur lancé depuis l'autre Jarvis (tablette ou « Hey Jarvis ») "
+                        "ne s'annule que depuis celui-là"}
+    return {"ok": True, "annules": annules, "restants": list(_timers)}
 
 
 # ---------------------------------------------------------------- Claude

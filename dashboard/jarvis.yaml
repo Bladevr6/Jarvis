@@ -255,8 +255,8 @@ views:
             name: Jarvis
             icon: mdi:robot-outline
 
-          # Parler à Jarvis (page web sur la tablette). Remplacer TAILNET par le nom réel :
-          # sur le Pi, "tailscale serve status" affiche l'adresse https://jarvis.xxxx.ts.net
+          # Parler à Jarvis (page web sur la tablette). Remplacer l'adresse AUX DEUX ENDROITS ci-dessous par
+          # celle qu'affiche "tailscale serve status" sur le Pi (du genre https://jarvis.xxxx.ts.net/)
           - type: custom:bubble-card
             card_type: button
             button_type: name
@@ -265,6 +265,10 @@ views:
             tap_action:
               action: url
               url_path: https://jarvis.TAILNET.ts.net/
+            button_action:
+              tap_action:
+                action: url
+                url_path: https://jarvis.TAILNET.ts.net/
             styles: |
               .bubble-button-card-container {
                 background: linear-gradient(90deg, rgba(56,189,248,0.35), rgba(79,124,255,0.35)) !important;
@@ -281,6 +285,10 @@ views:
             tap_action:
               action: navigate
               navigation_path: '#annonce'
+            button_action:
+              tap_action:
+                action: navigate
+                navigation_path: '#annonce'
             styles: |
               .bubble-button-card-container {
                 background: linear-gradient(90deg, rgba(79,124,255,0.35), rgba(56,189,248,0.25)) !important;
@@ -309,6 +317,10 @@ views:
                 tap_action:
                   action: perform-action
                   perform_action: script.jarvis_annonce
+                button_action:
+                  tap_action:
+                    action: perform-action
+                    perform_action: script.jarvis_annonce
 
           # Lumières par pièce
           - type: custom:bubble-card
@@ -559,6 +571,10 @@ views:
                 tap_action:
                   action: perform-action
                   perform_action: script.bonne_nuit
+                button_action:
+                  tap_action:
+                    action: perform-action
+                    perform_action: script.bonne_nuit
               - type: custom:bubble-card
                 card_type: button
                 button_type: name
@@ -567,6 +583,10 @@ views:
                 tap_action:
                   action: perform-action
                   perform_action: script.on_part
+                button_action:
+                  tap_action:
+                    action: perform-action
+                    perform_action: script.on_part
               - type: custom:bubble-card
                 card_type: button
                 button_type: name
@@ -575,6 +595,10 @@ views:
                 tap_action:
                   action: perform-action
                   perform_action: script.mode_cinema
+                button_action:
+                  tap_action:
+                    action: perform-action
+                    perform_action: script.mode_cinema
 
           # Liste de courses (helper todo à créer : Paramètres > Appareils > Helpers > Liste de tâches)
           - type: todo-list

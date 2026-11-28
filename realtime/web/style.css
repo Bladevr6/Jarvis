@@ -19,7 +19,7 @@ header { text-align: center; }
 h1 { margin: 0; font-size: 18px; letter-spacing: .5em; font-weight: 700; color: var(--muted); padding-left: .5em; }
 #status { margin: 8px 0 0; font-size: clamp(20px, 3.4vw, 30px); font-weight: 600; min-height: 1.4em; }
 
-main { flex: 1; display: grid; place-items: center; width: 100%; min-height: 0; }
+main { flex: 1; display: grid; place-items: center; width: 100%; min-height: 0; container-type: size; }
 .orb {
   --size: min(56vmin, 380px);
   position: relative; width: var(--size); height: var(--size); border-radius: 50%; border: 1px solid var(--line);
@@ -31,6 +31,9 @@ main { flex: 1; display: grid; place-items: center; width: 100%; min-height: 0; 
   transform: scale(calc(1 + var(--lvl) * .22));
   transition: box-shadow .12s ease-out, transform .12s ease-out, background .3s;
 }
+/* Tablette en paysage : l'orbe rétrécit selon la place restante et ne recouvre jamais le message d'erreur ni le texte */
+@supports (height: 1cqh) { .orb { --size: min(56vmin, 380px, 70cqh); } }
+.banner, .log { position: relative; z-index: 1; }
 .orb:focus-visible { outline: 3px solid var(--accent2); outline-offset: 6px; }
 .orb .mic { width: 22%; fill: currentColor; opacity: .9; transition: opacity .3s; }
 .orb::after {

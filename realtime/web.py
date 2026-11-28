@@ -7,6 +7,7 @@ et les outils de Jarvis, et exécuter les outils Home Assistant demandés par le
 
 Il écoute en local (127.0.0.1) ; on l'expose en HTTPS sur le réseau privé Tailscale :
     sudo tailscale serve --bg 8810
+Installation et vérifications pas à pas : voir « Jarvis sur la tablette » dans le README.
 """
 import json
 import logging
@@ -35,6 +36,21 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' 
 WEB_EXTRA = """
 Tu es sur la tablette de la maison : l'utilisateur vient d'appuyer sur le bouton pour te parler et se trouve devant toi.
 Ne salue pas le premier, attends sa demande. Quand il a fini (« merci », « c'est tout », « bonne nuit »), réponds en quelques mots puis appelle fin_conversation."""
+OPENAI_HINTS = {
+    401: "Clé OpenAI refusée : vérifiez OPENAI_API_KEY dans config.env",
+    403: "Accès OpenAI refusé pour ce compte ou ce modèle",
+    404: "Modèle OpenAI introuvable : vérifiez REALTIME_MODEL dans config.env",
+    429: "Crédit OpenAI épuisé ou limite atteinte : vérifiez le compte OpenAI (Billing)",
+}
+
+
+def noise_reduction():
+    """near_field ou far_field ; toute autre valeur ferait refuser la configuration par OpenAI."""
+    value = env("WEB_NOISE", "near_field").strip().lower().replace("-", "_")
+    if value not in ("near_field", "far_field"):
+        log.warning("WEB_NOISE=%r inconnu, near_field utilisé", value)
+        value = "near_field"
+    return value
 
 
 def session_update(inventaire):
@@ -47,7 +63,7 @@ def session_update(inventaire):
             "instructions": INSTRUCTIONS.format(date=date, inventaire=inventaire) + WEB_EXTRA,
             "output_modalities": ["audio"],
             "audio": {"input": {
-                "noise_reduction": {"type": env("WEB_NOISE", "near_field")},
+                "noise_reduction": {"type": noise_reduction()},
                 "transcription": {"model": "gpt-4o-transcribe", "language": "fr"},
                 "turn_detection": {"type": "server_vad", "threshold": 0.5, "prefix_padding_ms": 300,
                                    "silence_duration_ms": int(env("VAD_SILENCE_MS", "600")),
@@ -60,27 +76,36 @@ def session_update(inventaire):
 
 
 def mint_session():
-    """Crée une clé temporaire OpenAI (valable ~1 minute) pour que le navigateur se connecte seul."""
+    """Crée une clé temporaire OpenAI (valable 10 minutes) pour que le navigateur se connecte seul.
+    La vraie clé OPENAI_API_KEY ne quitte jamais le Pi."""
     model = env("REALTIME_MODEL", "gpt-realtime")
     try:
         inventaire = ha_tools.inventaire()
     except Exception as e:
         log.warning("Inventaire HA indisponible : %s", e)
         inventaire = "(indisponible, utilise lister_appareils)"
-    r = requests.post(
+    try:
+        r = _post_client_secret(model)
+    except requests.RequestException as e:
+        raise RuntimeError(f"Le Pi n'arrive pas à joindre OpenAI (connexion Internet ?) : {e}") from e
+    if r.status_code >= 300:
+        raise RuntimeError(f"{OPENAI_HINTS.get(r.status_code, 'OpenAI a refusé la connexion')} "
+                           f"(OpenAI {r.status_code} : {r.text[:300]})")
+    data = r.json()
+    key = data.get("value") or (data.get("client_secret") or {}).get("value")
+    if not key:
+        raise RuntimeError("Réponse OpenAI sans clé : " + json.dumps(data)[:300])
+    return {"key": key, "model": model, "update": session_update(inventaire)}
+
+
+def _post_client_secret(model):
+    return requests.post(
         "https://api.openai.com/v1/realtime/client_secrets",
         headers={"Authorization": "Bearer " + env("OPENAI_API_KEY", ""), "Content-Type": "application/json",
                  "OpenAI-Safety-Identifier": "jarvis-maison"},
         json={"session": {"type": "realtime", "model": model,
                           "audio": {"output": {"voice": env("VOICE", "cedar")}}}},
         timeout=15)
-    if r.status_code >= 300:
-        raise RuntimeError(f"OpenAI {r.status_code} : {r.text[:300]}")
-    data = r.json()
-    key = data.get("value") or (data.get("client_secret") or {}).get("value")
-    if not key:
-        raise RuntimeError("Réponse OpenAI sans clé : " + json.dumps(data)[:300])
-    return {"key": key, "model": model, "update": session_update(inventaire)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -126,12 +151,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "Requête refusée"})
         if not self._allowed():
             return self._json(403, {"error": "Accès refusé"})
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > 200_000:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json(400, {"error": "requête invalide"})
+        if length < 0 or length > 200_000:
             return self._json(413, {"error": "trop gros"})
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
+        except ValueError:   # JSON ou encodage invalide
+            return self._json(400, {"error": "JSON invalide"})
+        if not isinstance(body, dict):
             return self._json(400, {"error": "JSON invalide"})
         if path == "/api/session":
             try:
@@ -141,7 +171,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(502, {"error": str(e)})
         if path == "/api/tool":
             name, args = body.get("name"), body.get("args") or {}
-            if name not in {t["name"] for t in ha_tools.all_tools()} or not isinstance(args, dict):
+            if (not isinstance(name, str) or not isinstance(args, dict)
+                    or name not in {t["name"] for t in ha_tools.all_tools()}):
                 return self._json(400, {"error": "outil inconnu"})
             result = ha_tools.execute(name, args)
             log.info("Outil  : %s(%s) -> %s", name, json.dumps(args, ensure_ascii=False),

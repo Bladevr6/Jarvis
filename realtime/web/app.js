@@ -6,7 +6,10 @@
   const orb = $("#orb"), statusEl = $("#status"), logEl = $("#log"), banner = $("#banner"), audioEl = $("#remote");
   const IDLE_MS = 15000;      // silence avant retour en veille
   const MAX_MS = 300000;      // durée maximale d'une conversation
-  const CONNECT_MS = 15000;   // connexion trop longue
+  const CONNECT_MS = 20000;   // connexion trop longue (compté une fois le micro autorisé)
+  const SPEAK_HOLD_MS = 700;  // Jarvis « parle » encore pendant ce délai après le dernier son
+  const BUFFER_HOLD_MS = 5000; // idem tant qu'OpenAI annonce de l'audio en cours (pauses dans une phrase)
+  const TAP_MS = 600;         // deux appuis plus rapprochés = un seul (double appui involontaire)
   const LABELS = {
     idle: "Appuyez pour parler", connecting: "Connexion…", listening: "Je vous écoute",
     thinking: "Un instant…", speaking: "Jarvis parle",
@@ -14,6 +17,7 @@
 
   let S = null;               // conversation en cours
   let idleTimer = 0;
+  let lastTap = -1e9;
 
   const now = () => performance.now();
 
@@ -39,14 +43,24 @@
     showError.t = setTimeout(() => { banner.hidden = true; }, 20000);
   }
 
-  async function api(path, body) {
-    const r = await fetch(path, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-jarvis": "1" },
-      body: JSON.stringify(body || {}),
-    });
+  const isAbort = (e) => !!e && e.name === "AbortError";
+
+  async function api(path, body, signal) {
+    let r;
+    try {
+      r = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-jarvis": "1" },
+        body: JSON.stringify(body || {}),
+        signal,
+      });
+    } catch (e) {
+      if (isAbort(e)) throw e;
+      console.error("Pi injoignable", e);
+      throw new Error("Impossible de joindre le Raspberry Pi. Vérifiez que Tailscale est connecté sur cet appareil et que le Pi est allumé.");
+    }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+    if (!r.ok) throw new Error(data.error || "Le service Jarvis du Pi ne répond pas (erreur " + r.status + ").");
     return data;
   }
 
@@ -103,38 +117,66 @@
     if (s.ready || s.closed) return;
     s.ready = true;
     clearTimeout(s.readyTimer);
+    clearTimeout(s.connTimer);
     s.stream.getAudioTracks().forEach((t) => { t.enabled = true; });
     s.last = now();
     beep(s.ctx);
   }
 
+  // Demande à Jarvis de reprendre la parole après un outil, jamais pendant qu'une réponse est déjà en cours
+  function followup(s) {
+    if (s.closed || s.endRequested) return;
+    if (s.responding) { s.pending = true; return; }   // on attendra le response.done de la réponse en cours
+    s.pending = false;
+    send(s, { type: "response.create" });
+  }
+
+  function failureMessage(resp) {
+    const err = (resp.status_details && resp.status_details.error) || {};
+    const code = String(err.code || "") + " " + String(err.type || "");
+    if (/insufficient_quota|billing/.test(code)) return "Crédit OpenAI épuisé : rechargez le compte OpenAI (Billing).";
+    if (/rate_limit/.test(code)) return "OpenAI est momentanément saturé. Réessayez dans une minute.";
+    return "OpenAI n'a pas pu répondre : " + (err.message || code.trim() || "erreur inconnue");
+  }
+
   async function handleResponse(s, resp) {
-    const calls = (resp.output || []).filter((o) => o.type === "function_call");
-    if (!calls.length) return;
-    let followup = false;
+    if (resp.status === "failed") {
+      console.error("Réponse OpenAI en échec", resp.status_details);
+      showError(failureMessage(resp));
+    }
+    // Un appel d'outil coupé en cours de route (interruption) n'est jamais exécuté
+    const calls = (resp.output || []).filter((o) => o.type === "function_call" && o.status !== "incomplete");
+    if (!calls.length) { if (s.pending) followup(s); return; }
+    let need = false;
     for (const c of calls) {
-      let args = {};
-      try { args = JSON.parse(c.arguments || "{}"); } catch (_) { /* arguments vides */ }
+      let args = null;
+      try { args = JSON.parse(c.arguments || "{}"); } catch (_) { /* arguments illisibles */ }
+      const valid = args !== null && typeof args === "object" && !Array.isArray(args);
       let result;
       if (c.name === "fin_conversation") {
         s.endRequested = true;
         s.endAt = now();
         result = { ok: true };
+      } else if (!valid) {
+        result = { erreur: "arguments illisibles, recommence l'appel" };
+        need = true;
       } else {
         s.busy++;
         addLine("tool", toolLabel(c.name, args));
         try { result = await api("/api/tool", { name: c.name, args }); }
         catch (e) { result = { erreur: String(e.message || e) }; }
         s.busy--;
-        followup = true;
+        s.last = now();   // le délai de silence repart quand l'outil a répondu (outil long : question à Claude)
+        need = true;
       }
       send(s, { type: "conversation.item.create", item: {
         type: "function_call_output", call_id: c.call_id, output: JSON.stringify(result) } });
     }
-    if (followup && !s.endRequested && !s.closed) send(s, { type: "response.create" });
+    if (need || s.pending) followup(s);
   }
 
   function onEvent(s, ev) {
+    if (s.closed) return;
     switch (ev.type) {
       case "session.updated": markReady(s); break;
       case "input_audio_buffer.speech_started":
@@ -146,24 +188,43 @@
       case "response.done":
         s.responding = false;
         s.last = now();
-        handleResponse(s, ev.response || {});
+        handleResponse(s, ev.response || {}).catch((e) => console.error(e));
         break;
-      case "error":
+      // Propres au WebRTC : OpenAI indique quand il envoie du son et quand tout a été joué
+      case "output_audio_buffer.started": s.outBuf = true; s.lastOut = s.last = now(); break;
+      case "output_audio_buffer.stopped":
+      case "output_audio_buffer.cleared": s.outBuf = false; s.last = now(); break;
+      case "error": {
         console.error("Erreur OpenAI", ev);
-        showError((ev.error && ev.error.message) || "Erreur OpenAI");
+        const msg = (ev.error && ev.error.message) || "erreur inconnue";
+        if (!s.ready) {
+          // Configuration refusée : on n'ouvre surtout pas le micro sur une session sans consignes ni outils
+          showError("OpenAI a refusé la configuration de Jarvis : " + msg);
+          stop(s, "");
+        } else {
+          showError("OpenAI : " + msg);
+        }
         break;
+      }
       default: break;
     }
   }
 
-  async function exchangeSdp(cfg, sdp) {
+  async function exchangeSdp(cfg, sdp, signal) {
     const base = "https://api.openai.com/v1/realtime/calls";
     let last = "";
     for (const url of [base, base + "?model=" + encodeURIComponent(cfg.model)]) {
-      const r = await fetch(url, {
-        method: "POST", body: sdp,
-        headers: { Authorization: "Bearer " + cfg.key, "Content-Type": "application/sdp" },
-      });
+      let r;
+      try {
+        r = await fetch(url, {
+          method: "POST", body: sdp, signal,
+          headers: { Authorization: "Bearer " + cfg.key, "Content-Type": "application/sdp" },
+        });
+      } catch (e) {
+        if (isAbort(e)) throw e;
+        console.error("OpenAI injoignable", e);
+        throw new Error("Impossible de joindre OpenAI. Vérifiez la connexion Internet de cet appareil.");
+      }
       if (r.ok) return r.text();
       last = "OpenAI " + r.status + " : " + (await r.text()).slice(0, 200);
     }
@@ -181,14 +242,17 @@
 
     const s = S = {
       pc: null, dc: null, stream: null, ctx: null, ready: false, closed: false,
-      endRequested: false, endAt: 0, responding: false, busy: 0,
-      begin: now(), last: now(), lastOut: 0, outMeter: null, micMeter: null, lvl: 0, raf: 0, iv: 0,
-      readyTimer: 0, wake: null,
+      endRequested: false, endAt: 0, responding: false, pending: false, busy: 0,
+      begin: now(), last: now(), lastOut: -1e9, outBuf: false, outMeter: null, micMeter: null, lvl: 0, raf: 0, iv: 0,
+      readyTimer: 0, connTimer: 0, wake: null,
+      abort: typeof AbortController === "function" ? new AbortController() : null,
     };
+    const signal = s.abort ? s.abort.signal : undefined;
+    // Après chaque attente : si la conversation a été annulée entre-temps (nouvel appui), on libère tout et on s'arrête là
     try {
       s.ctx = new (window.AudioContext || window.webkitAudioContext)();
       s.ctx.resume();
-      const sessionReq = api("/api/session");
+      const sessionReq = api("/api/session", {}, signal);
       sessionReq.catch(() => {});
       try {
         s.stream = await navigator.mediaDevices.getUserMedia({
@@ -196,46 +260,63 @@
       } catch (e) {
         throw new Error("Micro refusé : autorisez le micro pour ce site (cadenas dans la barre d'adresse).");
       }
+      if (s.closed) return release(s);
       s.stream.getAudioTracks().forEach((t) => { t.enabled = false; });   // muet jusqu'à la configuration
+      s.begin = s.last = now();   // le temps passé sur la demande d'autorisation du micro ne compte pas
+      s.connTimer = setTimeout(() => {
+        if (!s.ready && !s.closed) { showError("Connexion trop longue, réessayez."); stop(s, ""); }
+      }, CONNECT_MS);
       s.micMeter = makeMeter(s.ctx, s.stream);
       const cfg = await sessionReq;
+      if (s.closed) return release(s);
 
       const pc = s.pc = new RTCPeerConnection();
       pc.ontrack = (e) => {
+        if (s.closed) return;
         audioEl.srcObject = e.streams[0];
         s.outMeter = makeMeter(s.ctx, e.streams[0]);
       };
       s.stream.getTracks().forEach((t) => pc.addTrack(t, s.stream));
       const dc = s.dc = pc.createDataChannel("oai-events");
       dc.onopen = () => {
+        if (s.closed) return;
         dc.send(JSON.stringify(cfg.update));
         s.readyTimer = setTimeout(() => markReady(s), 4000);
       };
       dc.onmessage = (e) => { try { onEvent(s, JSON.parse(e.data)); } catch (err) { console.error(err); } };
-      dc.onclose = () => stop("Connexion perdue");
+      dc.onclose = () => stop(s, "Connexion perdue");
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" || pc.connectionState === "closed") stop("Connexion perdue");
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") stop(s, "Connexion perdue");
       };
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      const answer = await exchangeSdp(cfg, offer.sdp);
+      if (s.closed) return release(s);
+      const answer = await exchangeSdp(cfg, offer.sdp, signal);
+      if (s.closed) return release(s);
       await pc.setRemoteDescription({ type: "answer", sdp: answer });
+      if (s.closed) return release(s);
 
-      if (navigator.wakeLock) navigator.wakeLock.request("screen").then((w) => { s.wake = w; }).catch(() => {});
+      if (navigator.wakeLock) {
+        navigator.wakeLock.request("screen")
+          .then((w) => { if (s.closed) w.release(); else s.wake = w; }).catch(() => {});
+      }
       s.iv = setInterval(() => watch(s), 250);
       const paint = () => {
         if (s.closed) return;
-        const level = Math.max(s.micMeter ? s.micMeter() : 0, s.outMeter ? s.outMeter() : 0);
+        const out = s.outMeter ? s.outMeter() : 0;
+        if (out > 0.02) s.lastOut = s.last = now();   // mesuré à chaque image : pas de « trou » au milieu d'une phrase
+        const level = Math.max(s.micMeter ? s.micMeter() : 0, out);
         s.lvl += (Math.min(level * 3, 1) - s.lvl) * 0.35;
         document.documentElement.style.setProperty("--lvl", s.lvl.toFixed(3));
         s.raf = requestAnimationFrame(paint);
       };
       paint();
     } catch (e) {
+      if (s.closed) return release(s);   // annulée par l'utilisateur : pas de message d'erreur
       console.error(e);
       showError(String(e.message || e));
-      stop("");
+      stop(s, "");
     }
   }
 
@@ -246,42 +327,54 @@
     const mic = s.micMeter && s.ready ? s.micMeter() : 0;
     if (out > 0.02) { s.lastOut = t; s.last = t; }
     if (mic > 0.06) s.last = t;
-    const speaking = t - s.lastOut < 350;
+    const quiet = t - s.lastOut;
+    const speaking = quiet < SPEAK_HOLD_MS || (s.outBuf && quiet < BUFFER_HOLD_MS);
+    if (speaking) s.last = t;
 
-    if (!s.ready) {
-      setState("connecting");
-      if (t - s.begin > CONNECT_MS) { showError("Connexion trop longue, réessayez."); stop(""); }
-      return;
-    }
+    if (!s.ready) { setState("connecting"); return; }
     setState(speaking ? "speaking" : (s.responding || s.busy > 0) ? "thinking" : "listening");
 
-    if (s.endRequested && !speaking && t - s.endAt > 800 && t - s.lastOut > 1200) return stop("À bientôt");
-    if (!speaking && !s.responding && s.busy === 0 && t - s.last > IDLE_MS) return stop("Retour en veille");
-    if (t - s.begin > MAX_MS) return stop("Durée maximale atteinte");
+    if (s.endRequested && !speaking && t - s.endAt > 800 && quiet > 1200) return stop(s, "À bientôt");
+    if (!speaking && !s.responding && s.busy === 0 && t - s.last > IDLE_MS) return stop(s, "Retour en veille");
+    if (t - s.begin > MAX_MS) return stop(s, "Durée maximale atteinte");
   }
 
-  function stop(msg) {
-    const s = S;
-    if (!s || s.closed) return;
-    s.closed = true;
-    S = null;
+  // Libère ce que possède CETTE conversation (micro, connexion, minuteries). Peut être appelé plusieurs fois.
+  function release(s) {
     clearInterval(s.iv);
     cancelAnimationFrame(s.raf);
     clearTimeout(s.readyTimer);
+    clearTimeout(s.connTimer);
+    try { if (s.abort) s.abort.abort(); } catch (_) { /* rien à annuler */ }
     try { if (s.dc) s.dc.close(); } catch (_) { /* déjà fermé */ }
     try { if (s.pc) s.pc.close(); } catch (_) { /* déjà fermé */ }
     if (s.stream) s.stream.getTracks().forEach((t) => t.stop());
+    try {
+      if (s.ctx && s.ctx.state !== "closed") { const p = s.ctx.close(); if (p && p.catch) p.catch(() => {}); }
+    } catch (_) { /* déjà fermé */ }
+    try { if (s.wake) { s.wake.release(); s.wake = null; } } catch (_) { /* déjà relâché */ }
+  }
+
+  function stop(s, msg) {
+    if (!s || s.closed) return;
+    s.closed = true;
+    release(s);
+    if (S !== s) return;   // une ancienne tentative ne touche jamais à la conversation en cours
+    S = null;
     audioEl.srcObject = null;
-    try { if (s.ctx) s.ctx.close(); } catch (_) { /* déjà fermé */ }
-    try { if (s.wake) s.wake.release(); } catch (_) { /* déjà relâché */ }
     document.documentElement.style.setProperty("--lvl", "0");
     setState("idle", msg || LABELS.idle);
     clearTimeout(idleTimer);
     if (msg) idleTimer = setTimeout(() => { if (!S) setState("idle"); }, 3500);
   }
 
-  orb.addEventListener("click", () => { if (S) stop(""); else start(); });
-  document.addEventListener("visibilitychange", () => { if (document.hidden && S) stop("En pause"); });
+  orb.addEventListener("click", () => {
+    const t = now();
+    if (t - lastTap < TAP_MS) return;
+    lastTap = t;
+    if (S) stop(S, ""); else start();
+  });
+  document.addEventListener("visibilitychange", () => { if (document.hidden && S) stop(S, "En pause"); });
 
   // Pour les tests automatiques
   window.__jarvis = { get state() { return document.body.dataset.state; } };
