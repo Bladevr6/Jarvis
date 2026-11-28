@@ -64,7 +64,7 @@ def session_update(inventaire):
             "output_modalities": ["audio"],
             "audio": {"input": {
                 "noise_reduction": {"type": noise_reduction()},
-                "transcription": {"model": "gpt-4o-transcribe", "language": "fr"},
+                "transcription": {"model": env("TRANSCRIBE_MODEL") or "gpt-4o-transcribe", "language": "fr"},
                 "turn_detection": {"type": "server_vad", "threshold": 0.5, "prefix_padding_ms": 300,
                                    "silence_duration_ms": int(env("VAD_SILENCE_MS", "600")),
                                    "create_response": True, "interrupt_response": True},
@@ -115,18 +115,21 @@ class Handler(BaseHTTPRequestHandler):
         log.debug(fmt, *args)
 
     def _send(self, code, body, ctype):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", CSP)
-        self.send_header("Permissions-Policy", "microphone=(self)")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Permissions-Policy", "microphone=(self)")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:   # la tablette a annulé (nouvel appui, micro refusé) : rien à signaler
+            log.debug("Client parti avant la réponse à %s", self.path)
 
     def _json(self, code, obj):
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace"), "application/json")
 
     def _allowed(self):
         users = [u.strip().lower() for u in env("WEB_ALLOWED_USERS", "").split(",") if u.strip()]
@@ -159,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(413, {"error": "trop gros"})
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:   # JSON ou encodage invalide
+        except (ValueError, RecursionError):   # JSON ou encodage invalide, ou imbrication absurde
             return self._json(400, {"error": "JSON invalide"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "JSON invalide"})

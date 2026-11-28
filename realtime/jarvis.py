@@ -292,7 +292,8 @@ class Conversation:
                     "input": {
                         "format": {"type": "audio/pcm", "rate": API_RATE},
                         "noise_reduction": {"type": "far_field"},
-                        "transcription": {"model": "gpt-4o-transcribe", "language": "fr"},
+                        "transcription": {"model": env("TRANSCRIBE_MODEL") or "gpt-4o-transcribe",
+                                          "language": "fr"},
                         "turn_detection": {
                             "type": "server_vad",
                             "threshold": 0.5,

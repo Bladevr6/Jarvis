@@ -62,3 +62,7 @@ Pour afficher le fichier sur le Pi afin de le copier : `cat ~/jarvis/dashboard/j
 - `camera.*` : noms réels des caméras Blink.
 - `todo.liste_de_courses` : créer une liste de tâches (Paramètres → Appareils et services → Helpers →
   Créer → Liste de tâches locale, nom « Liste de courses »).
+- Bouton « Parler à Jarvis » : dans `jarvis.yaml`, remplacer `https://jarvis.TAILNET.ts.net/` (présent **deux fois**)
+  par l'adresse affichée par `tailscale serve status` sur le Pi (voir « Jarvis sur la tablette » dans le README
+  principal). Un `git pull` ne met pas à jour le tableau de bord : il faut recoller `jarvis.yaml` dans l'éditeur
+  de configuration brute.

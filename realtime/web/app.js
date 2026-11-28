@@ -149,6 +149,7 @@
     if (!calls.length) { if (s.pending) followup(s); return; }
     let need = false;
     for (const c of calls) {
+      if (s.userStop) break;   // l'utilisateur a appuyé pour arrêter : on ne lance pas les commandes suivantes
       let args = null;
       try { args = JSON.parse(c.arguments || "{}"); } catch (_) { /* arguments illisibles */ }
       const valid = args !== null && typeof args === "object" && !Array.isArray(args);
@@ -201,6 +202,10 @@
           // Configuration refusée : on n'ouvre surtout pas le micro sur une session sans consignes ni outils
           showError("OpenAI a refusé la configuration de Jarvis : " + msg);
           stop(s, "");
+        } else if (ev.error && ev.error.code === "conversation_already_has_active_response") {
+          // Notre response.create a croisé une réponse qu'OpenAI venait de lancer (l'utilisateur a reparlé) :
+          // pas de message, on redemandera la suite à la fin de cette réponse
+          if (s.responding) s.pending = true;
         } else {
           showError("OpenAI : " + msg);
         }
@@ -372,7 +377,7 @@
     const t = now();
     if (t - lastTap < TAP_MS) return;
     lastTap = t;
-    if (S) stop(S, ""); else start();
+    if (S) { S.userStop = true; stop(S, ""); } else start();
   });
   document.addEventListener("visibilitychange", () => { if (document.hidden && S) stop(S, "En pause"); });
 

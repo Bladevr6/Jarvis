@@ -83,7 +83,14 @@ def commander(domaine, service, entity_id, donnees=None, confirme=False):
         return {"erreur": "L'ouverture du garage par la voix est désactivée par sécurité. "
                           "Utilise la télécommande ou l'application."}
     # Les cibles viennent uniquement de entity_id : pas de pièce, d'étage ou d'étiquette glissés dans donnees
-    payload = {k: v for k, v in (donnees if isinstance(donnees, dict) else {}).items() if k not in TARGET_KEYS}
+    if isinstance(donnees, str) and donnees.strip():   # le modèle envoie parfois l'objet sous forme de texte JSON
+        try:
+            donnees = json.loads(donnees)
+        except ValueError:
+            pass
+    if donnees and not isinstance(donnees, dict):
+        return {"erreur": "donnees doit être un objet JSON, par exemple {\"brightness_pct\": 50}"}
+    payload = {k: v for k, v in (donnees or {}).items() if k not in TARGET_KEYS}
     payload["entity_id"] = ids
     _ha("POST", f"/api/services/{domaine}/{service}", payload)
     return {"ok": True, "appareils": len(ids)}
