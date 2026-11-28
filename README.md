@@ -7,6 +7,7 @@ Assistant vocal maison : « Hey Jarvis » → OpenAI Realtime → haut-parleur d
 - `realtime/config.env.example` : réglages à copier en `config.env`
 - `realtime/jarvis-realtime.service` : service systemd
 - `realtime/web.py`, `realtime/web/` : Jarvis sur la tablette (appui pour parler, HTTPS via Tailscale), service `jarvis-web.service`
+- `realtime/assist_setup.py` : « Hey Jarvis » sans les mains, par l'application Home Assistant de la tablette (voir plus bas)
 
 Logs : `journalctl -u jarvis-realtime -f` (micro du salon) et `journalctl -u jarvis-web -f` (tablette)
 
@@ -91,3 +92,49 @@ Jarvis est indisponible quelques secondes et les minuteurs en cours sont perdus.
 | « Micro refusé » | cadenas dans la barre d'adresse → Autorisations → Micro → Autoriser |
 | « Clé OpenAI refusée », « Crédit OpenAI épuisé » | compte OpenAI : corriger la clé dans `realtime/config.env` puis `sudo systemctl restart jarvis-web && sudo systemctl try-restart jarvis-realtime` (le fichier n'est lu qu'au démarrage), ou recharger le crédit |
 | Autre message rouge | le recopier, et regarder `journalctl -u jarvis-web -n 30 --no-pager` |
+
+## « Hey Jarvis » dans l'application Home Assistant
+
+Sans les mains : l'application Android de Home Assistant (2026.2.3 ou plus récente) écoute « Hey Jarvis » toute seule,
+même écran éteint, puis passe la demande à l'assistant vocal de Home Assistant (2026.3 ou plus récent). Home Assistant
+indique que cette fonction est encore « expérimentale ». Pas d'abonnement : l'écoute, les réponses et la voix utilisent
+la clé OpenAI du `config.env`, facturée à l'usage.
+
+### 1. Sur le Pi (une seule fois)
+
+```bash
+cd ~/jarvis && git pull && cd realtime && python3 assist_setup.py
+```
+
+Le script règle tout dans Home Assistant et affiche une ligne par étape :
+
+- il ajoute l'intégration officielle « OpenAI » (avec la clé du `config.env`) et y met l'écoute en français,
+  les consignes et la voix de Jarvis ;
+- il crée l'assistant vocal « Jarvis » et le choisit par défaut. Les phrases simples (« allume la lumière du salon »)
+  sont comprises directement par Home Assistant, les autres par OpenAI ;
+- il met la porte de garage, le portail, les serrures et l'alarme **hors de portée de la voix**
+  (le garage et le portail restent pilotables seulement si `ALLOW_GARAGE_OPEN=1`).
+
+Il ne supprime rien et peut être relancé sans risque : il remet alors les réglages de Jarvis d'origine. Le relancer après
+l'ajout d'un garage, d'un portail, d'une serrure ou d'une alarme : Home Assistant rend les nouveaux volets pilotables
+par la voix d'office.
+
+Voir l'état sans rien changer : `cd ~/jarvis/realtime && python3 assist_setup.py --etat`
+
+### 2. Sur la tablette, dans l'application Home Assistant
+
+1. **Paramètres → Application compagnon → Assist pour Android**.
+2. Toucher **Définir par défaut** et choisir Home Assistant comme assistant.
+3. Activer **Activer la détection du mot d'activation**, autoriser le micro, choisir **Hey Jarvis**.
+4. Dire « Hey Jarvis », attendre le signal, puis « allume la lumière du salon ».
+
+Si la fenêtre qui s'ouvre attend du texte au lieu d'écouter : toucher le nom de l'assistant en haut de cette fenêtre et
+choisir « Jarvis » (l'application reprend le dernier assistant utilisé).
+
+### À savoir
+
+- Ce que la voix peut piloter se choisit dans Home Assistant : **Paramètres → Assistants vocaux → Exposer**.
+- Pour arrêter : éteindre **Activer la détection du mot d'activation** sur la tablette. Pour reprendre l'ancien assistant
+  par défaut : Paramètres → Assistants vocaux, menu de l'assistant voulu.
+- Ce n'est pas le même moteur que la page « Jarvis sur la tablette » : la réponse arrive après quelques secondes, on ne
+  peut pas couper la parole, et l'agenda, les mails, les annonces et « demande à Claude » n'y sont pas.
