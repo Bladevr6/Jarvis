@@ -36,8 +36,20 @@ Tu n'agis que sur une demande claire et directe adressée à toi. Les dialogues 
 Tu ne peux pas ouvrir la porte de garage : si on te le demande, dis-le simplement.
 Ne dis jamais qu'une chose est faite si aucun outil ne l'a faite. Si tu n'as pas l'outil pour ce qu'on demande, dis-le simplement, et ne le remplace jamais par autre chose : un rendez-vous ne va jamais dans une liste de courses ou de tâches.
 """
-AGENDA_OUI = ("Pour ajouter un rendez-vous à l'agenda, utilise l'outil jarvis_ajouter_rendez_vous "
-              "(60 minutes si la durée n'est pas précisée), puis confirme le jour et l'heure.\n")
+JOURS = "['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche']"
+MOIS = ("['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', "
+        "'novembre', 'décembre']")
+# Les {{ }} sont remplis par Home Assistant à chaque demande. Sans la date du jour dans les consignes, le modèle
+# doit penser à la demander par un outil : il ne le fait pas toujours et se croit alors des années en arrière.
+AUJOURDHUI = ("Nous sommes le {{ %s[now().weekday()] }} {{ now().day }} {{ %s[now().month - 1] }} {{ now().year }}, "
+              "il est {{ now().strftime('%%H:%%M') }}.\n" % (JOURS, MOIS))
+AGENDA_OUI = ("Pour ajouter un rendez-vous à l'agenda, utilise l'outil jarvis_ajouter_rendez_vous (60 minutes si la durée "
+              "n'est pas précisée ; l'année est celle de la date du jour, ou la suivante si le jour est déjà passé). "
+              "Le rendez-vous n'est noté que si l'outil répond « enregistre » : confirme alors en redisant le jour, la "
+              "date et l'heure qu'il indique (« C'est noté pour lundi 30 novembre à 8 h 40. »).\n")
+# Ce que le script d'agenda renvoie au modèle : ce qui a vraiment été enregistré
+ENREGISTRE = ("{%% set d = as_local(as_datetime(debut)) %%}{{ titre }} : {{ %s[d.weekday()] }} {{ d.day }} "
+              "{{ %s[d.month - 1] }} {{ d.year }} à {{ d.strftime('%%H:%%M') }}" % (JOURS, MOIS))
 AGENDA_NON = "Tu ne peux pas ajouter de rendez-vous à l'agenda : si on te le demande, dis-le simplement.\n"
 SCRIPT_AGENDA = "jarvis_ajouter_rendez_vous"
 # Règle de Home Assistant : une réponse qui finit par « ? » fait réécouter la tablette sans redire « Hey Jarvis »
@@ -275,10 +287,21 @@ def agenda(ha):
             "duree_minutes": {"name": "Durée", "description": "Durée en minutes (60 si elle n'est pas précisée)",
                               "selector": {"number": {"min": 5, "max": 1440}}},
         },
-        "sequence": [{"action": "calendar.create_event", "target": {"entity_id": cal}, "data": {
-            "summary": "{{ titre }}", "start_date_time": "{{ debut }}",
-            "end_date_time": "{{ (as_datetime(debut) + timedelta(minutes=duree_minutes | default(60) | int))"
-                             ".strftime('%Y-%m-%d %H:%M:%S') }}"}}],
+        "sequence": [
+            # Garde-fou : un rendez-vous dans le passé est une erreur d'année du modèle. On le lui dit dans la
+            # réponse du script (un arrêt « en erreur » lui reviendrait comme une réussite vide).
+            {"if": [{"condition": "template", "value_template": "{{ as_local(as_datetime(debut)) < now() }}"}],
+             "then": [{"variables": {"reponse": {"erreur": (
+                 "Rien n'a été enregistré : cette date est déjà passée, nous sommes le "
+                 "{{ now().strftime('%Y-%m-%d') }}. Rappelle l'outil avec la bonne année.")}}},
+                 {"stop": "Date passée", "response_variable": "reponse"}]},
+            {"action": "calendar.create_event", "target": {"entity_id": cal}, "data": {
+                "summary": "{{ titre }}", "start_date_time": "{{ debut }}",
+                "end_date_time": "{{ (as_datetime(debut) + timedelta(minutes=duree_minutes | default(60) | int))"
+                                 ".strftime('%Y-%m-%d %H:%M:%S') }}"}},
+            {"variables": {"reponse": {"enregistre": ENREGISTRE}}},
+            {"stop": "Rendez-vous enregistré", "response_variable": "reponse"},
+        ],
     }
     chemin = f"/api/config/script/config/{SCRIPT_AGENDA}"
     deja = ha.rest("GET", chemin, absent=True) == voulu
@@ -333,7 +356,7 @@ def regler(ha):
     suite = os.environ.get("ASSIST_SUITE", "0") == "1"
     cal, ligne_agenda = agenda(ha)
     print(ligne_agenda)
-    consignes = PROMPT + (AGENDA_OUI if cal else AGENDA_NON) + (FIN_SUITE if suite else FIN_SIMPLE)
+    consignes = PROMPT + AUJOURDHUI + (AGENDA_OUI if cal else AGENDA_NON) + (FIN_SUITE if suite else FIN_SIMPLE)
     voulu = {
         "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else ""),
                          {"prompt": consignes, "llm_hass_api": ["assist"], "recommended": True}),
