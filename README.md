@@ -67,7 +67,8 @@ tailscale serve status
    jusqu'à une minute (création du certificat).
 4. Appuyer sur le rond, autoriser le micro **de façon permanente**, attendre le bip, parler.
 5. Menu de Chrome (⋮) → « Installer et créer un raccourci » (sur un Chrome plus ancien : « Ajouter à l'écran
-   d'accueil »), puis « Installer », pour avoir Jarvis comme une application.
+   d'accueil »), puis « Installer » : Jarvis devient une application avec son icône, qui s'ouvre en plein écran,
+   sans barre d'adresse ni onglets. Sur iPhone : Safari → bouton Partager → « Sur l'écran d'accueil ».
 
 ### Mise à jour
 
