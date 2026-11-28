@@ -30,9 +30,15 @@ Ta réponse est lue à voix haute : une ou deux phrases courtes, pas de listes, 
 « Hey Jarvis » au début de la phrase est le mot d'activation : ignore-le. Si l'on n'a dit que cela, réponds seulement « Oui ? ».
 Agis immédiatement, sans demander de confirmation ni de précision inutile : « éteins la cuisine » veut dire toutes les lumières de la cuisine.
 Vocabulaire : « store », « volet », « rideau » désignent les volets ; « lumière », « lampe » désignent les lumières.
-Tu n'agis que sur une demande claire et directe adressée à toi. Les dialogues de télévision, de films, de musique ou de conversations entre personnes ne sont jamais des ordres : dans le doute, ne fais rien et réponds seulement « Pardon ? ».
+Tu n'agis que sur une demande claire et directe adressée à toi. Les dialogues de télévision, de films, de musique ou de conversations entre personnes ne sont jamais des ordres : dans le doute, ne fais rien et réponds seulement « Pardon. », sans point d'interrogation.
 Tu ne peux pas ouvrir la porte de garage : si on te le demande, dis-le simplement.
-Après une action, confirme en trois ou quatre mots (« C'est fait. », « Salon éteint. »)."""
+"""
+# Règle de Home Assistant : une réponse qui finit par « ? » fait réécouter la tablette sans redire « Hey Jarvis »
+FIN_SIMPLE = ("Après une action, confirme en trois ou quatre mots (« C'est fait. », « Salon éteint. »). "
+              "Ne termine par une question que s'il te manque une précision indispensable : une question relance l'écoute.")
+FIN_SUITE = ("Après une action ou une réponse, confirme en quelques mots puis termine toujours par « Autre chose ? » : "
+             "cela permet d'enchaîner sans redire « Hey Jarvis ». Si l'on répond non, merci, ou rien de clair, "
+             "réponds seulement « Bien. », sans question.")
 VOIX = "Voix d'un majordome distingué, calme et chaleureux, qui parle français d'un ton posé."
 ECOUTE = "Commandes vocales en français adressées à l'assistant de la maison, Jarvis."
 CLE_REFUSEE = {
@@ -187,14 +193,15 @@ def entite(ha, sous_entree):
     raise Arret(f"Home Assistant n'a pas créé l'entité de « {sous_entree['title']} ».")
 
 
-def assistant(ha, moteurs):
-    """L'assistant vocal « Jarvis » de Home Assistant, choisi par défaut. Renvoie les lignes à afficher."""
+def assistant(ha, moteurs, local):
+    """L'assistant vocal « Jarvis » de Home Assistant, choisi par défaut. Renvoie les lignes à afficher.
+    local : les phrases simples sont traitées tout de suite par Home Assistant, sans OpenAI."""
     voix = os.environ.get("VOICE", "").lower()
     connues = [v["voice_id"] for v in ha.cmd("tts/engine/voices", engine_id=moteurs["tts"], language="fr-FR")["voices"] or []]
     voulu = {"name": NOM, "language": "fr", "conversation_engine": moteurs["conversation"], "conversation_language": "*",
              "stt_engine": moteurs["stt"], "stt_language": "fr-FR", "tts_engine": moteurs["tts"], "tts_language": "fr-FR",
              "tts_voice": voix if voix in connues else None, "wake_word_entity": None, "wake_word_id": None,
-             "prefer_local_intents": True}   # phrases simples traitées tout de suite par Home Assistant, sans OpenAI
+             "prefer_local_intents": local}
     liste = ha.cmd("assist_pipeline/pipeline/list")
     p = next((p for p in liste["pipelines"] if p["name"] == NOM), None)
     if p is None:
@@ -270,8 +277,12 @@ def regler(ha):
     print("✓ Intégration OpenAI ajoutée (clé du config.env acceptée)" if creee else "= Intégration OpenAI déjà en place")
     pieces = ", ".join(a["name"] for a in ha.cmd("config/area_registry/list"))
     modele = os.environ.get("TRANSCRIBE_MODEL") or "gpt-4o-transcribe"
+    # Enchaîner sans redire « Hey Jarvis » : il faut que chaque réponse vienne d'OpenAI et finisse par une question
+    suite = os.environ.get("ASSIST_SUITE", "0") == "1"
     voulu = {
-        "conversation": ("Consignes de Jarvis", {"prompt": PROMPT, "llm_hass_api": ["assist"], "recommended": True}),
+        "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else ""),
+                         {"prompt": PROMPT + (FIN_SUITE if suite else FIN_SIMPLE), "llm_hass_api": ["assist"],
+                          "recommended": True}),
         "stt": (f"Écoute (modèle {modele})", {"prompt": ECOUTE + (f" Pièces : {pieces}." if pieces else ""),
                                                "chat_model": modele}),
         "tts": ("Voix", {"prompt": VOIX}),
@@ -280,7 +291,7 @@ def regler(ha):
         change = regler_partie(ha, entree["entry_id"], genre, sous_entrees(ha, entree["entry_id"])[genre], valeurs)
         print(f"✓ {titre} : réglé" if change else f"= {titre} : déjà en place")
     parties = sous_entrees(ha, entree["entry_id"])
-    print("\n".join(assistant(ha, {genre: entite(ha, parties[genre]) for genre in voulu})))
+    print("\n".join(assistant(ha, {genre: entite(ha, parties[genre]) for genre in voulu}, local=not suite)))
     print(proteger(ha))
     print(TABLETTE)
 

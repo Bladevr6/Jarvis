@@ -136,5 +136,13 @@ choisir « Jarvis » (l'application reprend le dernier assistant utilisé).
 - Ce que la voix peut piloter se choisit dans Home Assistant : **Paramètres → Assistants vocaux → Exposer**.
 - Pour arrêter : éteindre **Activer la détection du mot d'activation** sur la tablette. Pour reprendre l'ancien assistant
   par défaut : Paramètres → Assistants vocaux, menu de l'assistant voulu.
+- Pour enchaîner plusieurs demandes sans redire « Hey Jarvis » : mettre `ASSIST_SUITE=1` dans `config.env` et relancer
+  le script. Jarvis termine alors par « Autre chose ? » et réécoute ; dire « non merci » pour finir. En échange, chaque
+  demande passe par OpenAI (un peu plus lent). Activer, puis revenir en arrière :
+
+  ```bash
+  cd ~/jarvis/realtime && printf '\nASSIST_SUITE=1\n' >> config.env && python3 assist_setup.py
+  cd ~/jarvis/realtime && sed -i 's/^ASSIST_SUITE=.*/ASSIST_SUITE=0/' config.env && python3 assist_setup.py
+  ```
 - Ce n'est pas le même moteur que la page « Jarvis sur la tablette » : la réponse arrive après quelques secondes, on ne
   peut pas couper la parole, et l'agenda, les mails, les annonces et « demande à Claude » n'y sont pas.
