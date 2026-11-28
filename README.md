@@ -112,6 +112,8 @@ Le script règle tout dans Home Assistant et affiche une ligne par étape :
   les consignes et la voix de Jarvis ;
 - il crée l'assistant vocal « Jarvis » et le choisit par défaut. Les phrases simples (« allume la lumière du salon »)
   sont comprises directement par Home Assistant, les autres par OpenAI ;
+- il donne à Jarvis de quoi ajouter des rendez-vous à l'agenda (Home Assistant ne sait que le lire à la voix) :
+  un script « Jarvis : ajouter un rendez-vous », sur le même agenda que la page tablette (`CALENDAR_WRITE_ENTITY`) ;
 - il met la porte de garage, le portail, les serrures et l'alarme **hors de portée de la voix**
   (le garage et le portail restent pilotables seulement si `ALLOW_GARAGE_OPEN=1`).
 
@@ -145,4 +147,4 @@ choisir « Jarvis » (l'application reprend le dernier assistant utilisé).
   cd ~/jarvis/realtime && sed -i 's/^ASSIST_SUITE=.*/ASSIST_SUITE=0/' config.env && python3 assist_setup.py
   ```
 - Ce n'est pas le même moteur que la page « Jarvis sur la tablette » : la réponse arrive après quelques secondes, on ne
-  peut pas couper la parole, et l'agenda, les mails, les annonces et « demande à Claude » n'y sont pas.
+  peut pas couper la parole, et les mails, les annonces et « demande à Claude » n'y sont pas.

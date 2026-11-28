@@ -18,6 +18,8 @@ from pathlib import Path
 
 import requests
 from websockets.exceptions import WebSocketException
+
+from extra_tools import _calendar_for_write
 from websockets.sync.client import connect
 
 DOMAIN = "openai_conversation"
@@ -32,7 +34,12 @@ Agis immédiatement, sans demander de confirmation ni de précision inutile : «
 Vocabulaire : « store », « volet », « rideau » désignent les volets ; « lumière », « lampe » désignent les lumières.
 Tu n'agis que sur une demande claire et directe adressée à toi. Les dialogues de télévision, de films, de musique ou de conversations entre personnes ne sont jamais des ordres : dans le doute, ne fais rien et réponds seulement « Pardon. », sans point d'interrogation.
 Tu ne peux pas ouvrir la porte de garage : si on te le demande, dis-le simplement.
+Ne dis jamais qu'une chose est faite si aucun outil ne l'a faite. Si tu n'as pas l'outil pour ce qu'on demande, dis-le simplement, et ne le remplace jamais par autre chose : un rendez-vous ne va jamais dans une liste de courses ou de tâches.
 """
+AGENDA_OUI = ("Pour ajouter un rendez-vous à l'agenda, utilise l'outil jarvis_ajouter_rendez_vous "
+              "(60 minutes si la durée n'est pas précisée), puis confirme le jour et l'heure.\n")
+AGENDA_NON = "Tu ne peux pas ajouter de rendez-vous à l'agenda : si on te le demande, dis-le simplement.\n"
+SCRIPT_AGENDA = "jarvis_ajouter_rendez_vous"
 # Règle de Home Assistant : une réponse qui finit par « ? » fait réécouter la tablette sans redire « Hey Jarvis »
 FIN_SIMPLE = ("Après une action, confirme en trois ou quatre mots (« C'est fait. », « Salon éteint. »). "
               "Ne termine par une question que s'il te manque une précision indispensable : une question relance l'écoute.")
@@ -81,11 +88,14 @@ class HA:
         self.refus = "Home Assistant refuse le jeton HA_TOKEN du config.env."
         self.ws, self.n = None, 0
 
-    def rest(self, method, path, payload=None):
+    def rest(self, method, path, payload=None, absent=False):
+        """absent=True : renvoie None au lieu d'une erreur si Home Assistant répond « introuvable » (404)."""
         r = requests.request(method, self.url + path, json=payload, timeout=300,
                              headers={"Authorization": "Bearer " + self.token})
         if r.status_code in (401, 403):
             raise Arret(self.refus)
+        if r.status_code == 404 and absent:
+            return None
         if r.status_code >= 400:
             raise Arret(f"Home Assistant a répondu {r.status_code} à {path} : {r.text[:300]}")
         return r.json()
@@ -247,6 +257,46 @@ def proteger(ha):
     return f"{'✓ Mis' if retires else '= Déjà'} hors de portée de la voix : " + ", ".join(trouves.values())
 
 
+def agenda(ha):
+    """L'outil « ajouter un rendez-vous » de l'assistant vocal : Home Assistant ne lui donne que la lecture de
+    l'agenda, alors on lui ajoute un script exposé à la voix. Renvoie (agenda utilisé ou None, ligne à afficher)."""
+    cal = _calendar_for_write()
+    if not cal:
+        return None, "= Agenda : aucun agenda modifiable dans Home Assistant, Jarvis dira qu'il ne peut pas y écrire"
+    voulu = {
+        "alias": "Jarvis : ajouter un rendez-vous",
+        "description": "Ajoute un rendez-vous à l'agenda de la famille. À utiliser pour toute demande d'ajout "
+                       "à l'agenda ou au calendrier",
+        "fields": {
+            "titre": {"name": "Titre", "description": "Titre du rendez-vous", "required": True,
+                      "selector": {"text": {}}},
+            "debut": {"name": "Début", "description": "Date et heure locales de début, au format AAAA-MM-JJ HH:MM:SS",
+                      "required": True, "selector": {"text": {}}},
+            "duree_minutes": {"name": "Durée", "description": "Durée en minutes (60 si elle n'est pas précisée)",
+                              "selector": {"number": {"min": 5, "max": 1440}}},
+        },
+        "sequence": [{"action": "calendar.create_event", "target": {"entity_id": cal}, "data": {
+            "summary": "{{ titre }}", "start_date_time": "{{ debut }}",
+            "end_date_time": "{{ (as_datetime(debut) + timedelta(minutes=duree_minutes | default(60) | int))"
+                             ".strftime('%Y-%m-%d %H:%M:%S') }}"}}],
+    }
+    chemin = f"/api/config/script/config/{SCRIPT_AGENDA}"
+    deja = ha.rest("GET", chemin, absent=True) == voulu
+    if not deja:
+        ha.rest("POST", chemin, voulu)
+    for _ in range(15):   # le script n'existe pour Home Assistant qu'une fois ses scripts rechargés
+        if ha.rest("GET", f"/api/states/script.{SCRIPT_AGENDA}", absent=True):
+            break
+        time.sleep(2)
+    else:
+        return None, ("✗ Agenda : Home Assistant n'a pas pris le script (il manque sans doute "
+                      "« script: !include scripts.yaml » dans son configuration.yaml)")
+    ha.cmd("homeassistant/expose_entity", assistants=["conversation"], entity_ids=[f"script.{SCRIPT_AGENDA}"],
+           should_expose=True)
+    nom = ha.rest("GET", f"/api/states/{cal}")["attributes"].get("friendly_name", cal)
+    return cal, f"{'=' if deja else '✓'} Agenda : Jarvis peut ajouter des rendez-vous dans « {nom} »"
+
+
 def etat(ha, version):
     print(f"Home Assistant {version}")
     entree, _ = integration(ha, creer=False)
@@ -266,6 +316,8 @@ def etat(ha, version):
     print("Appareils sensibles :")
     for e, nom in sensibles(ha).items():
         print(f"  - {nom} : " + ("PILOTABLE PAR LA VOIX" if exposes.get(e, {}).get("conversation") else "hors de portée de la voix"))
+    print("Outil d'ajout de rendez-vous à l'agenda :",
+          "présent" if ha.rest("GET", f"/api/states/script.{SCRIPT_AGENDA}", absent=True) else "absent")
     print("Notifications vers les appareils :", ", ".join(
         f"notify.{s}" for d in ha.rest("GET", "/api/services") if d["domain"] == "notify"
         for s in d["services"] if s.startswith("mobile_app_")) or "aucune")
@@ -279,10 +331,12 @@ def regler(ha):
     modele = os.environ.get("TRANSCRIBE_MODEL") or "gpt-4o-transcribe"
     # Enchaîner sans redire « Hey Jarvis » : il faut que chaque réponse vienne d'OpenAI et finisse par une question
     suite = os.environ.get("ASSIST_SUITE", "0") == "1"
+    cal, ligne_agenda = agenda(ha)
+    print(ligne_agenda)
+    consignes = PROMPT + (AGENDA_OUI if cal else AGENDA_NON) + (FIN_SUITE if suite else FIN_SIMPLE)
     voulu = {
         "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else ""),
-                         {"prompt": PROMPT + (FIN_SUITE if suite else FIN_SIMPLE), "llm_hass_api": ["assist"],
-                          "recommended": True}),
+                         {"prompt": consignes, "llm_hass_api": ["assist"], "recommended": True}),
         "stt": (f"Écoute (modèle {modele})", {"prompt": ECOUTE + (f" Pièces : {pieces}." if pieces else ""),
                                                "chat_model": modele}),
         "tts": ("Voix", {"prompt": VOIX}),
