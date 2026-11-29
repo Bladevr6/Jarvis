@@ -386,6 +386,12 @@ views:
             name: Escalier
             icon: mdi:stairs
             collapsible_controls: true
+          - type: custom:mushroom-entity-card
+            entity: switch.smart_plug_prise_1
+            name: Lumières extérieures
+            icon: mdi:outdoor-lamp
+            tap_action:
+              action: toggle
 
           # Stores
           - type: custom:bubble-card
