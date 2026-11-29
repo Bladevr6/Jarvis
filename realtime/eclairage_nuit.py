@@ -7,21 +7,22 @@ Crée (ou remet à jour) une automatisation de Home Assistant, visible et modifi
 Paramètres > Automatisations et scènes. Elle se remet d'aplomb toute seule au démarrage de Home Assistant
 et quand l'appareil revient en ligne. Sans risque à relancer.
 """
-import json
 import sys
 from contextlib import ExitStack
 from datetime import datetime
 
 import requests
+from websockets.exceptions import WebSocketException
 
 from assist_setup import HA, Arret, load_env
 
 
 def prise_tuya(ha):
-    """La seule prise de l'intégration Tuya, pour ne pas avoir à taper son nom."""
-    prises = json.loads(requests.post(
-        ha.url + "/api/template", timeout=60, headers={"Authorization": "Bearer " + ha.token},
-        json={"template": "{{ integration_entities('tuya') | select('match', '^switch\\.') | list | tojson }}"}).text)
+    """La seule prise de l'intégration Tuya, pour ne pas avoir à taper son nom. Les réglages rangés à côté
+    par Home Assistant (sécurité enfant, voyant...) ont une catégorie : on ne garde que la prise elle-même."""
+    prises = [e["entity_id"] for e in ha.cmd("config/entity_registry/list")
+              if e["platform"] == "tuya" and e["entity_id"].startswith("switch.")
+              and not e["entity_category"] and not e["disabled_by"]]
     if len(prises) == 1:
         return prises[0]
     raise Arret("Indiquez l'appareil à allumer la nuit, par exemple : python3 eclairage_nuit.py switch.ma_prise\n"
@@ -57,7 +58,7 @@ def main():
             print(f"✓ « {nom} » s'allumera au coucher du soleil et s'éteindra au lever.")
             print(f"  Prochain coucher du soleil : le {coucher.astimezone():%d/%m à %H:%M}")
             print("  Pour la modifier ou l'arrêter : Home Assistant > Paramètres > Automatisations et scènes.")
-    except (Arret, requests.RequestException, OSError) as e:
+    except (Arret, requests.RequestException, WebSocketException, OSError) as e:
         sys.exit(f"✗ {e}")
 
 
