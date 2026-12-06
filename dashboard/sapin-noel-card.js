@@ -61,7 +61,7 @@ const echapper = (texte) => String(texte).replace(/[&<>"]/g, (c) => ({ '&': '&am
 // lui envoyer qu'une couleur pour tout le sapin. « kelvin » : palette blanche, envoyée en température de blanc.
 const PALETTES = {
   arc_en_ciel: { nom: 'Arc-en-ciel', unie: 'rouge', couleurs: [[255, 45, 45], [255, 150, 0], [255, 230, 0], [50, 220, 90], [0, 170, 255], [150, 80, 255]] },
-  balle: { nom: 'Balle rebondissante', unie: 'bleu', couleurs: [[70, 140, 255], [30, 70, 255], [90, 190, 175], [235, 50, 100]] },
+  balle: { nom: 'Balle rebondissante', unie: 'bleu', couleurs: [[40, 120, 255], [0, 200, 255], [255, 60, 120], [255, 150, 40], [90, 255, 190]] },
   noel: { nom: 'Noël', unie: 'vert', couleurs: [[30, 200, 70], [255, 35, 30], [255, 244, 225]] },
   aurore: { nom: 'Aurore', unie: 'vert émeraude', couleurs: [[40, 225, 140], [30, 200, 220], [140, 90, 255]] },
   glace: { nom: 'Glace', unie: 'bleu glacier', couleurs: [[70, 160, 255], [200, 235, 255], [40, 90, 255]] },
@@ -105,13 +105,25 @@ const AMBIANCES = [
   {
     id: 'balle', nom: 'Balle rebondissante', detail: 'Balles de lumière qui rebondissent', palette: 'balle',
     reel: { type: 'couleur' }, phrase: PHRASE_COULEUR,
-    animer(led, t, palette, out) {            // une balle par tige : elle part de la base, monte, retombe et rebondit
-      if (led.etoile) { teinter(out, palette[0], 0.55 + 0.25 * Math.sin(t * 2 + led.g1 * TOUR)); return; }
-      const cours = t * (0.5 + 0.35 * alea(led.tige, 21)) + alea(led.tige, 22), rebond = Math.floor(cours), p = cours - rebond;
-      const hauteur = 0.3 + 0.6 * alea(led.tige, 23 + rebond);                 // chaque rebond monte à sa propre hauteur
-      const ecart = Math.abs(led.pos - (1 - hauteur * (1 - (2 * p - 1) ** 2)));   // pos : 1 à la base, 0 au sommet
-      const eclat = ecart < 0.075 ? 1 - ecart / 0.075 : 0;
-      teinter(out, palette[Math.floor(alea(led.tige, 24) * palette.length) % palette.length], 0.06 + 0.94 * eclat * eclat);
+    animer(led, t, palette, out) {            // tout le sapin reste allumé ; deux balles d'une autre couleur rebondissent sur chaque tige
+      const n = palette.length;
+      if (led.etoile) { teinter(out, palette[0], 0.8 + 0.2 * Math.sin(t * 2 + led.g1 * TOUR)); return; }
+      teinter(out, palette[(led.tige & 1) % n], 0.8 + 0.1 * Math.sin(t * 1.3 + led.g1 * TOUR));   // fond vif : les deux premières couleurs
+      let eclat = 0, balle = null;
+      for (let b = 0; b < 2; b++) {
+        const graine = led.tige * 7 + b;
+        const cours = t * (0.45 + 0.4 * alea(graine, 21)) + alea(graine, 22), rebond = Math.floor(cours), p = cours - rebond;
+        const hauteur = 0.35 + 0.6 * alea(graine, 23 + rebond);                    // chaque rebond monte à sa propre hauteur
+        const ecart = Math.abs(led.pos - (1 - hauteur * (1 - (2 * p - 1) ** 2)));   // pos : 1 à la base, 0 au sommet
+        const e = ecart < 0.07 ? 1 - ecart / 0.07 : 0;
+        if (e > eclat) { eclat = e; balle = palette[(2 + Math.floor(alea(graine, 24) * Math.max(1, n - 2))) % n]; }   // couleurs suivantes
+      }
+      if (balle) {       // la balle couvre le fond, avec un cœur presque blanc
+        const coeur = eclat > 0.75 ? (eclat - 0.75) * 2.4 : 0;
+        out[0] += (balle[0] + (255 - balle[0]) * coeur - out[0]) * eclat;
+        out[1] += (balle[1] + (255 - balle[1]) * coeur - out[1]) * eclat;
+        out[2] += (balle[2] + (255 - balle[2]) * coeur - out[2]) * eclat;
+      }
     },
   },
   {
