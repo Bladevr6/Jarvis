@@ -117,7 +117,7 @@ const AMBIANCES = [
     reel: { type: 'couleur' }, phrase: PHRASE_COULEUR,
     animer(led, t, palette, out) {            // guirlande : les couleurs alternent et glissent lentement
       const n = palette.length, x = led.rang * 0.5 + led.tige * 0.34 + t * 0.3, i = Math.floor(x);
-      const m = lisser((x - i - 0.65) / 0.35), a = palette[i % n], b = palette[(i + 1) % n];
+      const m = lisser((x - i - 0.65) / 0.35), a = palette[((i % n) + n) % n], b = palette[(((i + 1) % n) + n) % n];   // i peut être négatif (étoile)
       const force = 0.8 + 0.2 * Math.sin(t * 2.6 + led.g1 * TOUR);
       out[0] = (a[0] + (b[0] - a[0]) * m) * force;
       out[1] = (a[1] + (b[1] - a[1]) * m) * force;
@@ -642,6 +642,8 @@ const STYLE = `
   select { min-height: 44px; padding: 0 10px; border-radius: var(--sapin-rayon); border: 1px solid var(--ha-card-border-color, var(--divider-color));
     background: var(--sapin-voile); color: var(--primary-text-color); font: inherit; font-size: 13px; }
   select option { color: #111; }
+  .filtre { width: 100%; box-sizing: border-box; min-height: 44px; margin: 0 0 10px; padding: 0 14px; border-radius: var(--sapin-rayon);
+    border: 1px solid var(--ha-card-border-color, var(--divider-color)); background: var(--sapin-voile); color: var(--primary-text-color); font: inherit; font-size: 14px; }
   .commande { font-size: 11px; line-height: 15px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
 
   /* téléphone : plein écran, le sapin reste en haut, les réglages défilent dessous */
@@ -664,6 +666,13 @@ const STYLE = `
 /* -------------------------------------------------------------------------------------------- 7. La carte */
 
 const AIDE_PAR_DEFAUT = 'input_select.sapin_ambiance';   // helper suivi d'office s'il existe (commandes vocales)
+// Mode « piloté » : quand Home Assistant a les scripts du sapin (créés par sapin_setup.py), ce sont eux qui envoient
+// les ambiances et les scènes Govee au vrai sapin et qui retiennent la dernière demande. La carte les appelle et
+// affiche ce qu'ils ont noté : elle ne décide plus elle-même de ce que reçoit le sapin.
+const SCRIPT_AMBIANCE = 'sapin_ambiance', SCRIPT_SCENE = 'sapin_scene';
+const AIDE_SCENE = 'input_text.sapin_scene', AIDE_REEL = 'input_text.sapin_reel', AIDE_HEURE = 'input_datetime.sapin_demande';
+const CHOIX_SCENE = 'Scène Govee';
+const DELAI_SCRIPT = 12000;   // ms laissés au script pour noter sa demande avant de relire les helpers
 const REGLAGES_DEFAUT = { ambiance: 'arc_en_ciel', palette: 'auto', vitesse: 1, luminosite: 0.8, auto: false, autoMinutes: 5 };
 const DELAI_REFLET = 35000;  // ms : Home Assistant relit le sapin toutes les 30 s ; avant, son état peut dater
 const DUREE_FONDU = 700;      // ms, fondu enchaîné entre deux ambiances
@@ -675,6 +684,8 @@ class SapinNoelCard extends HTMLElement {
     super();
     this.attachShadow({ mode: 'open' });
     this._reglages = { ...REGLAGES_DEFAUT };
+    this._notes = [];
+    this._pilote = false;
     this._cap = lireCapacites(undefined);
     this._temps = 0;            // temps d'animation (secondes × vitesse)
     this._images = 0;           // images dessinées depuis la création (pour diagnostic())
@@ -740,10 +751,19 @@ class SapinNoelCard extends HTMLElement {
     if (!this._config.mood_entity && hass.states[AIDE_PAR_DEFAUT]) this._config = { ...this._config, mood_entity: AIDE_PAR_DEFAUT };
     const entite = hass.states[this._config.entity];
     const aide = this._config.mood_entity ? hass.states[this._config.mood_entity] : undefined;
-    if (entite === this._entite && aide === this._aide && this._dejaLu) return;   // rien de neuf pour cette carte
+    const notes = [hass.states[AIDE_SCENE], hass.states[AIDE_REEL], hass.states[AIDE_HEURE]];
+    const pilote = !!(hass.services.script && hass.services.script[SCRIPT_AMBIANCE] && hass.states[AIDE_PAR_DEFAUT]);
+    if (entite === this._entite && aide === this._aide && pilote === this._pilote && this._dejaLu
+      && notes.every((n, i) => n === this._notes[i])) return;   // rien de neuf pour cette carte
     const avant = this._entite;
+    if (aide !== this._aide || notes[1] !== this._notes[1] || notes[2] !== this._notes[2]) {   // un script a noté une demande
+      this._refletFin = 0;
+      if (pilote) this._erreur = null;
+    }
     this._entite = entite;
     this._aide = aide;
+    this._notes = notes;
+    this._pilote = pilote;
     this._cap = lireCapacites(entite);
     this._suivre(avant);
     this._dejaLu = true;
@@ -775,6 +795,7 @@ class SapinNoelCard extends HTMLElement {
     document.removeEventListener('visibilitychange', this._surPageVisible);
     this._visible = false;
     clearTimeout(this._refletMinuteur);
+    clearTimeout(this._erreurMinuteur);
     for (const dialogue of this.shadowRoot.querySelectorAll('dialog[open]')) dialogue.close();
     this._regler();
   }
@@ -862,8 +883,9 @@ class SapinNoelCard extends HTMLElement {
           <div class="grille" data-role="tuiles"></div>
         </section>
         <section data-role="bloc-scenes" hidden>
-          <h3>Scènes intégrées au sapin <span class="marque reel">vrai sapin</span></h3>
-          <p>Jouées par le sapin lui-même. L’écran ne sait pas les imiter : il montre un simple scintillement.</p>
+          <h3><span data-role="titre-scenes"></span> <span class="marque reel">vrai sapin</span></h3>
+          <p data-role="texte-scenes"></p>
+          <input class="filtre" type="search" data-reglage="filtre" placeholder="Chercher une scène" aria-label="Chercher une scène" hidden>
           <div class="puces" data-role="scenes"></div>
         </section>
         <section>
@@ -896,7 +918,7 @@ class SapinNoelCard extends HTMLElement {
       if (texte !== this._aideVue) {
         const premiereLecture = this._aideVue === undefined;
         this._aideVue = texte;
-        if (!premiereLecture) this._attendreReflet();   // une commande vient de partir vers le sapin
+        if (!premiereLecture && !this._pilote) this._attendreReflet();   // une commande vient de partir vers le sapin
       }
     }
     this._aligner(avant);
@@ -924,6 +946,14 @@ class SapinNoelCard extends HTMLElement {
     if (effet) this._sceneAnnulee = false;
     else if (avant && avant.state === 'on' && effetEnCours(avant)) this._sceneAnnulee = true;   // une couleur a été choisie ailleurs
     if (performance.now() < (this._refletFin || 0)) return;
+    if (this._pilote) {
+      // Les scripts ont noté la dernière demande : c'est elle que l'écran montre, sur tous les appareils.
+      const choix = this._aide ? this._aide.state : '', ambiance = ambianceDepuisTexte(choix), scene = this._note(0);
+      if (ambiance) { this._changerAmbiance(ambiance.id); return; }
+      if (choix === CHOIX_SCENE && scene) { this._changerAmbiance('scene:' + scene); return; }
+      this._changerAmbiance(effet ? ambianceDeScene(effet).id : AMBIANCE_UNIE.id);   // réglé ailleurs : ce que Home Assistant relit
+      return;
+    }
     if (effet) {
       this._changerAmbiance((AMBIANCES.find((a) => this._reel(a).scene === effet) || ambianceDeScene(effet)).id);
       return;
@@ -934,10 +964,34 @@ class SapinNoelCard extends HTMLElement {
   }
 
   // Après une commande, on attend que Home Assistant ait relu le sapin avant de comparer de nouveau.
-  _attendreReflet() {
-    this._refletFin = performance.now() + DELAI_REFLET;
+  _attendreReflet(delai = DELAI_REFLET) {
+    this._refletFin = performance.now() + delai;
     clearTimeout(this._refletMinuteur);
-    this._refletMinuteur = setTimeout(() => { this._aligner(); this._rafraichir(); }, DELAI_REFLET + 300);
+    this._refletMinuteur = setTimeout(() => { this._aligner(); this._rafraichir(); }, delai + 300);
+  }
+
+  // Ce que reçoit le vrai sapin pour une ambiance, en quelques mots (menus et tuiles).
+  _court(ambiance) { return this._pilote ? this._annonce(ambiance) || 'écran seulement' : this._reel(ambiance).court; }
+
+  // Texte noté par les scripts (0 : scène Govee demandée, 1 : ce qui a été demandé au sapin) ; vide si rien.
+  _note(rang) {
+    const etat = this._notes[rang] ? this._notes[rang].state : '';
+    return etat === 'unknown' || etat === 'unavailable' ? '' : etat;
+  }
+
+  // Ce que le script des ambiances annonce pour une ambiance (« scène Govee Snowfall », « rouge uni »...).
+  _annonce(ambiance) {
+    const champs = this._hass.services.script[SCRIPT_AMBIANCE].fields || {};
+    const options = (((champs.ambiance || {}).selector || {}).select || {}).options || [];
+    const option = options.find((o) => o && o.value === ambiance.nom);
+    return option && option.label.includes(' — ') ? option.label.split(' — ')[1] : '';
+  }
+
+  // Les scènes que le script sait lancer sur le vrai sapin (scènes de l'appli Govee et effets DIY enregistrés).
+  _scenesGovee() {
+    const script = this._pilote && this._hass.services.script[SCRIPT_SCENE];
+    const options = script ? ((((script.fields || {}).scene || {}).selector || {}).select || {}).options || [] : [];
+    return options.map((o) => (typeof o === 'string' ? o : o.value));
   }
 
   /* ---- état courant */
@@ -972,9 +1026,17 @@ class SapinNoelCard extends HTMLElement {
   _verite() {
     const cap = this._cap;
     if (!cap.existe) return { ton: 'alerte', icone: 'mdi:alert-circle-outline', texte: `Entité ${this._config.entity} introuvable dans Home Assistant.` };
-    if (this._erreur) return { ton: 'alerte', icone: 'mdi:alert-circle-outline', texte: 'Commande refusée par Home Assistant : ' + this._erreur };
+    if (this._erreur) return { ton: 'alerte', icone: 'mdi:alert-circle-outline', texte: (this._pilote ? '' : 'Commande refusée par Home Assistant : ') + this._erreur };
     if (!cap.joignable) return { ton: 'alerte', icone: 'mdi:lan-disconnect', texte: 'Home Assistant ne joint plus le vrai sapin : l’écran reste éteint.' };
     if (!cap.allume) return { ton: 'eteint', icone: 'mdi:power-sleep', texte: 'Le vrai sapin est éteint, comme à l’écran.' };
+    if (this._pilote && this._ambiance().id !== AMBIANCE_UNIE.id) {
+      if (performance.now() < (this._refletFin || 0)) return { ton: 'approx', icone: 'mdi:send-clock-outline', texte: 'Demande envoyée au sapin…' };
+      const demande = this._note(1), instant = this._notes[2] && this._notes[2].attributes.timestamp;
+      const heure = instant ? new Date(instant * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '';
+      if (demande) return { ton: 'reel', icone: 'mdi:check-circle-outline', texte: `Demandé au sapin${heure ? ' à ' + heure : ''} : ${demande}.` };
+      return { ton: 'reel', icone: 'mdi:check-circle-outline',
+        texte: `Le vrai sapin joue sa scène « ${nomScene(effetEnCours(this._entite) || '')} ». L’écran ne l’imite pas : simple scintillement.` };
+    }
     const reel = this._reel();
     if (reel.type === 'scene' && !effetEnCours(this._entite) && performance.now() >= (this._refletFin || 0)) {
       return { ton: 'approx', icone: 'mdi:help-circle-outline',
@@ -1035,29 +1097,41 @@ class SapinNoelCard extends HTMLElement {
     const role = (nom) => detail.querySelector(`[data-role="${nom}"]`);
     const marque = (nom, reel, texteReel, texteEcran) => { const e = role(nom); e.textContent = reel ? texteReel : texteEcran; e.classList.toggle('reel', reel); };
     const piloteAmbiance = cap.couleur || cap.blanc || cap.effets.length > 0;
+    const govee = this._scenesGovee();
 
     role('explication').textContent = !cap.existe || !cap.joignable ? ''
+      : this._pilote
+        ? 'Home Assistant ne peut pas relire l’effet que joue le sapin : la ligne ci-dessus dit ce qui lui a été demandé en dernier, et quand.'
       : !cap.luminosite && !piloteAmbiance
         ? 'Si une mise à jour de Home Assistant apporte la luminosité, les couleurs ou les scènes à cette lampe, la carte s’en servira d’elle-même.'
         : 'Les LED du vrai sapin ne se pilotent pas une à une : le dessin exact des animations n’existe qu’à l’écran.';
     detail.querySelector('.capacites').innerHTML = [['Marche / arrêt', cap.existe], ['Luminosité', cap.luminosite], ['Couleur', cap.couleur],
-      ['Blanc réglable', cap.blanc], [cap.effets.length ? cap.effets.length + ' scènes' : 'Scènes', cap.effets.length > 0]]
+      ['Blanc réglable', cap.blanc], govee.length ? [govee.length + ' scènes Govee', true]
+        : [cap.effets.length ? cap.effets.length + ' scènes' : 'Scènes', cap.effets.length > 0]]
       .map(([nom, oui]) => `<span class="${oui ? 'oui' : ''}"><ha-icon icon="mdi:${oui ? 'check' : 'close'}"></ha-icon>${nom}</span>`).join('');
     const d = this._derniereCommande;
     role('commande').textContent = d ? `Dernière commande envoyée par cette carte (${d.heure}) : ${d.texte}` : 'Aucune commande envoyée par cette carte depuis son affichage.';
 
-    marque('marque-ambiances', piloteAmbiance, 'vrai sapin : une couleur ou une scène', 'à l’écran');
+    marque('marque-ambiances', piloteAmbiance, this._pilote ? 'vrai sapin : une scène Govee ou une couleur' : 'vrai sapin : une couleur ou une scène', 'à l’écran');
     role('tuiles').innerHTML = AMBIANCES.map((a) => `<button class="tuile" data-ambiance="${a.id}" aria-pressed="${a.id === r.ambiance}">
       ${nuancier((PALETTES[r.palette] || PALETTES[a.palette]).couleurs)}<b>${a.nom}</b><small>${a.detail}</small>
-      <small class="reel-court">Vrai sapin : ${echapper(this._reel(a).court)}</small></button>`).join('');
-    role('bloc-scenes').hidden = !cap.effets.length;
-    role('scenes').innerHTML = cap.effets.map((s) => `<button class="puce" data-ambiance="scene:${echapper(s)}" aria-pressed="${r.ambiance === 'scene:' + s || this._reel().scene === s}">${echapper(nomScene(s))}</button>`).join('');
+      <small class="reel-court">Vrai sapin : ${echapper(this._court(a))}</small></button>`).join('');
+    // Scènes jouées par le sapin lui-même : celles de l'appli Govee en mode piloté, sinon ses effets locaux.
+    const scenes = govee.length ? govee : cap.effets, filtre = normaliser(this._filtre || '');
+    role('bloc-scenes').hidden = !scenes.length;
+    role('titre-scenes').textContent = govee.length ? `Scènes Govee (${govee.length})` : 'Scènes intégrées au sapin';
+    role('texte-scenes').textContent = (govee.length
+      ? 'Jouées par le sapin lui-même. Une douzaine passent par le réseau de la maison, les autres par le service en ligne de Govee (Internet nécessaire). '
+      : 'Jouées par le sapin lui-même. ') + 'L’écran ne sait pas les imiter : il montre un simple scintillement.';
+    detail.querySelector('.filtre').hidden = scenes.length < 20;
+    role('scenes').innerHTML = scenes.filter((s) => !filtre || normaliser(s + ' ' + nomScene(s)).includes(filtre))
+      .map((s) => `<button class="puce" data-ambiance="scene:${echapper(s)}" aria-pressed="${r.ambiance === 'scene:' + s || (!this._pilote && this._reel().scene === s)}">${echapper(nomScene(s))}</button>`).join('');
 
     const vitesse = detail.querySelector('[data-reglage="vitesse"]');
     vitesse.value = Math.round(r.vitesse * 100);
     vitesse.style.setProperty('--pct', ((r.vitesse * 100 - 25) / 275 * 100).toFixed(0) + '%');
     role('vitesse').textContent = '× ' + r.vitesse.toFixed(2).replace('.', ',');
-    marque('marque-palette', cap.couleur, 'écran, et couleur envoyée au vrai sapin', 'à l’écran');
+    marque('marque-palette', cap.couleur && !this._pilote, 'écran, et couleur envoyée au vrai sapin', 'à l’écran');
     detail.querySelectorAll('[data-palette]').forEach((e) => e.setAttribute('aria-pressed', e.dataset.palette === r.palette));
     marque('marque-auto', piloteAmbiance, 'envoyé au vrai sapin', 'à l’écran');
     detail.querySelector('.bascule').setAttribute('aria-checked', !!r.auto);
@@ -1067,7 +1141,7 @@ class SapinNoelCard extends HTMLElement {
   _ouvrirMenu() {
     const menu = this.shadowRoot.querySelector('dialog.menu'), bouton = this.shadowRoot.querySelector('.choix');
     menu.innerHTML = `<div role="listbox">${AMBIANCES.map((a) => `<button class="option" role="option" data-ambiance="${a.id}" aria-selected="${a.id === this._reglages.ambiance}">
-      ${nuancier((PALETTES[this._reglages.palette] || PALETTES[a.palette]).couleurs)}<span>${a.nom}</span><small>${echapper(this._reel(a).court)}</small></button>`).join('')}</div>`;
+      ${nuancier((PALETTES[this._reglages.palette] || PALETTES[a.palette]).couleurs)}<span>${a.nom}</span><small>${echapper(this._court(a))}</small></button>`).join('')}</div>`;
     menu.showModal();
     // Placé sous le bouton s'il y a la place, sinon au-dessus ; jamais hors de l'écran.
     const b = bouton.getBoundingClientRect(), marge = 8;
@@ -1147,6 +1221,10 @@ class SapinNoelCard extends HTMLElement {
         this._reglages.luminosite = valeur;                                     // réglage d'écran, rien n'est envoyé
         this._enregistrer();
       }
+    } else if (reglage === 'filtre') {
+      this._filtre = champ.value;
+      this._rafraichirDetail();     // seules les puces sont redessinées : le champ garde la main
+      return;
     } else if (reglage === 'vitesse') {
       this._reglages.vitesse = Number(champ.value) / 100;
       if (relache) this._enregistrer();
@@ -1177,8 +1255,14 @@ class SapinNoelCard extends HTMLElement {
     this._changerAmbiance(id);
     this._reglages.choix = id;
     this._enregistrer();
-    this._ecrireAide(ambiance);
-    this._envoyerAmbiance();
+    if (this._pilote) {
+      const scene = id.startsWith('scene:') ? id.slice(6) : null;
+      if (scene && !this._scenesGovee().includes(scene)) this._appeler('light', 'turn_on', { effect: scene });   // effet local hors liste
+      else this._demander(scene ? SCRIPT_SCENE : SCRIPT_AMBIANCE, scene ? { scene } : { ambiance: ambiance.nom });
+    } else {
+      this._ecrireAide(ambiance);
+      this._envoyerAmbiance();
+    }
     this._arreterMinuteur();       // le mode automatique repart pour un intervalle complet
     this._rafraichir();
   }
@@ -1198,8 +1282,30 @@ class SapinNoelCard extends HTMLElement {
   }
 
   // Envoie au vrai sapin ce que l'ambiance courante prévoit pour lui, et rien d'autre.
+  // Confie une demande à un script du sapin et affiche son refus éventuel (service Govee injoignable...).
+  _demander(script, donnees) {
+    this._erreur = null;
+    this._attendreReflet(DELAI_SCRIPT);
+    const details = Object.values(donnees).join(', ');
+    this._derniereCommande = { heure: new Date().toLocaleTimeString('fr-FR'), texte: `script.${script} · ${details}` };
+    this._hass.callService('script', script, donnees, undefined, false, true).then((retour) => {
+      const reponse = (retour && retour.response) || {};
+      if (reponse.erreur) this._erreur = reponse.erreur;
+    }).catch((erreur) => {
+      this._erreur = (erreur && erreur.message) || String(erreur);
+    }).finally(() => {
+      if (this._erreur) {       // refus : l'écran revient à la dernière demande réussie, le message s'efface de lui-même
+        this._refletFin = 0;
+        this._aligner();
+        clearTimeout(this._erreurMinuteur);
+        this._erreurMinuteur = setTimeout(() => { this._erreur = null; this._rafraichir(); }, 20000);
+      }
+      this._rafraichir();
+    });
+  }
+
   _envoyerAmbiance() {
-    if (!this._cap.joignable) return;
+    if (!this._cap.joignable || this._pilote) return;   // en mode piloté, seuls les scripts parlent au sapin
     const reel = this._reel();
     this._sceneAnnulee = false;
     this._attendreReflet();

@@ -3,7 +3,7 @@
 
     cd ~/jarvis/realtime && python3 sapin_setup.py             # installe ce qui manque (sans risque à relancer)
     cd ~/jarvis/realtime && python3 sapin_setup.py --etat      # dit seulement où on en est, ne change rien
-    cd ~/jarvis/realtime && python3 sapin_setup.py --retirer   # retire le dossier ajouté à l'intégration Govee
+    cd ~/jarvis/realtime && python3 sapin_setup.py --retirer   # retire les ambiances et le dossier ajouté à l'intégration Govee
 
 Home Assistant 2026.9 ne sait qu'allumer et éteindre ce modèle. Le script ajoute un petit dossier
 (sapin/custom_components/govee_light_local) qui apprend le H6840 à l'intégration officielle « Govee lights
@@ -14,12 +14,19 @@ plus correctement après l'installation, le script retire le dossier de lui-mêm
 Il copie ensuite la carte animée (dashboard/sapin-noel-card.js) dans le dossier www de Home Assistant et la
 déclare dans les ressources du tableau de bord. Il n'ajoute pas la carte au tableau de bord : cela se fait à
 la main (« + », puis chercher « Sapin »), à l'endroit voulu. Pour l'enlever, supprimer la carte du tableau de bord.
+
+Enfin, si sapin_govee.py a déjà lu les scènes du sapin (clé gratuite du service en ligne de Govee), il écrit le
+fichier packages/sapin.yaml de Home Assistant (voir sapin_ambiances.py) : les ambiances de la carte lancent alors
+de vraies scènes Govee, et Jarvis sait les demander à la voix.
 """
 import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -27,6 +34,7 @@ from pathlib import Path
 import requests
 from websockets.exceptions import WebSocketException
 
+import sapin_ambiances
 from assist_setup import HA, Arret, load_env
 
 ENTITE = "light.h6840"
@@ -35,6 +43,12 @@ SOURCE = Path(__file__).resolve().parent.parent / "sapin" / "custom_components" 
 CARTE = Path(__file__).resolve().parent.parent / "dashboard" / "sapin-noel-card.js"
 SAUVEGARDES = Path.home() / "sauvegardes-ha"
 GARDEES = 5   # sauvegardes conservées (les plus anciennes sont supprimées)
+LISTE = Path(__file__).resolve().parent / "sapin_govee.json"   # scènes du sapin lues par sapin_govee.py
+PAQUET = "sapin.yaml"
+SECRET = "govee_api_key"
+SCRIPTS = ("script.sapin_ambiance", "script.sapin_scene")
+NOTES = ("input_select.sapin_ambiance", "input_text.sapin_scene", "input_text.sapin_reel", "input_datetime.sapin_demande")
+SURNOM = "Sapin"
 # Ce qui ne sert pas à revenir en arrière et pèse lourd : historique, anciennes sauvegardes, sons, journaux
 HORS_SAUVEGARDE = ("home-assistant_v2.db*", "backups", "tts", "deps", "*.log*")
 
@@ -223,6 +237,91 @@ def carte(ha, dossier):
         print("  Pour l'afficher : tableau de bord > crayon > « + » de la colonne voulue > Par carte > chercher « Sapin ».")
 
 
+def lire(chemin):
+    """Le texte d'un fichier de Home Assistant, même réservé à root ; None s'il n'existe pas."""
+    if not chemin.exists():
+        return None
+    try:
+        return chemin.read_text()
+    except PermissionError:
+        r = subprocess.run(("sudo", "cat", str(chemin)), capture_output=True, text=True)
+        if r.returncode:
+            raise Arret(f"Impossible de lire {chemin}.")
+        return r.stdout
+
+
+def ecrire(chemin, texte):
+    """Écrit un fichier de Home Assistant (texte None : le supprime)."""
+    if texte is None:
+        ok = racine("rm", "-f", str(chemin)).returncode == 0
+    else:
+        with tempfile.NamedTemporaryFile("w", suffix=".tmp", delete=False) as f:
+            f.write(texte)
+        ok = racine("mkdir", "-p", str(chemin.parent)).returncode == 0 and racine("cp", f.name, str(chemin)).returncode == 0
+        os.unlink(f.name)
+    if not ok:
+        raise Arret(f"Impossible d'écrire {chemin}.")
+
+
+def scripts_presents(ha):
+    services = {d["domain"]: d["services"] for d in ha.rest("GET", "/api/services")}
+    return all(s.split(".")[1] in services.get("script", {}) for s in SCRIPTS) and "sapin_govee" in services.get("rest_command", {})
+
+
+def ambiances(ha, dossier):
+    """Ambiances et scènes Govee : le package, la clé dans secrets.yaml, puis ce qu'il faut pour la voix."""
+    cle = os.environ.get("GOVEE_API_KEY", "")
+    if not LISTE.exists() or not cle:
+        print("· Scènes Govee : pas encore installées. Lancez d'abord  python3 sapin_govee.py  puis de nouveau ce script.")
+        return
+    if not re.search(r"^\s*packages:\s*!include_dir_named\s+packages\s*$", lire(dossier / "configuration.yaml") or "", re.M):
+        raise Arret("configuration.yaml n'inclut pas le dossier « packages » : les scènes Govee ne sont pas installées.")
+    paquet, secrets = dossier / "packages" / PAQUET, dossier / "secrets.yaml"
+    voulu = sapin_ambiances.construire(json.loads(LISTE.read_text()), os.environ.get("GOVEE_API_URL", "https://openapi.api.govee.com"))
+    avant_paquet, avant_secrets = lire(paquet), lire(secrets)   # None : le fichier n'existait pas
+    lignes = [l for l in (avant_secrets or "").splitlines() if not l.startswith(SECRET + ":")]
+    secrets_voulus = ("\n".join(lignes).rstrip("\n") + "\n").lstrip("\n") + f'{SECRET}: "{cle}"\n'
+    if avant_paquet != voulu or avant_secrets != secrets_voulus or not scripts_presents(ha):
+        sauvegarder(dossier)
+        print("Installation des ambiances et des scènes Govee dans Home Assistant…")
+        domaines = {d["domain"] for d in ha.rest("GET", "/api/services")}
+        ecrire(secrets, secrets_voulus)
+        ecrire(paquet, voulu)
+
+        def annuler(raison):
+            ecrire(paquet, avant_paquet)
+            ecrire(secrets, avant_secrets)
+            return Arret(f"{raison}\n  Les fichiers ont été remis comme avant.")
+
+        # Home Assistant classe en simples « avertissements » les réglages qu'il refusera de charger : on les lit aussi
+        controle = ha.rest("POST", "/api/config/core/check_config")
+        reproches = " ".join(str(controle.get(k) or "") for k in ("errors", "warnings"))
+        if controle.get("result") != "valid" or PAQUET in reproches or "sapin_" in reproches:
+            raise annuler(f"Home Assistant refuse le nouveau réglage : {reproches.strip()[:300]}")
+        if {"rest_command", "input_datetime", "input_select", "input_text", "script", "automation"} <= domaines:
+            for domaine in ("rest_command", "input_select", "input_text", "input_datetime", "script", "automation"):
+                ha.rest("POST", f"/api/services/{domaine}/reload", {})
+            time.sleep(3)
+        else:   # un type de réglage que Home Assistant n'a encore jamais chargé : il faut le redémarrer
+            redemarrer(ha)
+        if not scripts_presents(ha):
+            ecrire(paquet, avant_paquet)
+            ecrire(secrets, avant_secrets)
+            redemarrer(ha)
+            raise Arret("Home Assistant n'a pas chargé les scripts du sapin : les fichiers ont été remis comme avant.")
+    # Voix : Jarvis utilise le script des ambiances ; le reste ne lui sert à rien et alourdirait ses consignes
+    ha.cmd("homeassistant/expose_entity", assistants=["conversation"], entity_ids=[SCRIPTS[0]], should_expose=True)
+    ha.cmd("homeassistant/expose_entity", assistants=["conversation"], entity_ids=[SCRIPTS[1], *NOTES], should_expose=False)
+    connus = ha.cmd("config/entity_registry/get", entity_id=ENTITE).get("aliases") or []
+    if SURNOM not in connus:   # « null » garde le nom d'origine (« Sapin jardin ») à côté du surnom
+        ha.cmd("config/entity_registry/update", entity_id=ENTITE, aliases=[*(connus or [None]), SURNOM])
+    liste = json.loads(LISTE.read_text())
+    print(f"✓ Ambiances et scènes Govee installées : {len(sapin_ambiances.scenes_du_sapin(liste))} scènes, "
+          f"{len(sapin_ambiances.AMBIANCES)} ambiances.")
+    print("  À la voix : « allume le sapin », « mets le sapin en rouge et or », « active l'arc-en-ciel »,\n"
+          "  « mets le sapin en blanc chaud », « baisse la luminosité du sapin à 30 % », « éteins le sapin ».")
+
+
 def main():
     try:
         load_env()
@@ -237,9 +336,17 @@ def main():
                       f"{'oui' if en_place(dossier / 'custom_components' / DOMAINE) else 'non'} | carte : "
                       f"{'installée' if declaree and (dossier / 'www' / CARTE.name).exists() else 'non installée'}")
             elif "--retirer" in sys.argv:
-                cible = dossier_ha() / "custom_components" / DOMAINE
+                dossier = dossier_ha()
+                cible, paquet = dossier / "custom_components" / DOMAINE, dossier / "packages" / PAQUET
+                if not en_place(cible) and not paquet.exists():
+                    print("✓ Rien à retirer : rien n'est installé.")
+                    return
+                if paquet.exists():   # sans le dossier ajouté, les scripts des ambiances n'auraient plus de sens
+                    sauvegarder(dossier)
+                    ecrire(paquet, None)
+                    print("Ambiances et scènes Govee retirées.")
                 if not en_place(cible):
-                    print("✓ Rien à retirer : le dossier n'est pas installé.")
+                    redemarrer(ha)
                     return
                 reussi, etat, modes, _ = retirer(ha, cible)
                 print(f"{'✓' if reussi else '!'} Dossier retiré. Sapin : {etat}, réglages : {', '.join(modes) or 'aucun'}.")
@@ -247,6 +354,7 @@ def main():
                 dossier = dossier_ha()
                 installer(ha, dossier)
                 carte(ha, dossier)
+                ambiances(ha, dossier)
     except (Arret, requests.RequestException, WebSocketException, OSError) as e:
         sys.exit(f"✗ {e}")
 

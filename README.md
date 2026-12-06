@@ -12,6 +12,7 @@ Assistant vocal maison : « Hey Jarvis » → OpenAI Realtime → haut-parleur d
 - `realtime/sapin_essai.py` : essai du sapin Govee H6840 en direct (couleur, luminosité, ses 12 effets) pour savoir ce qu'il sait vraiment faire ; ne modifie rien dans Home Assistant
 - `realtime/sapin_setup.py` : donne à Home Assistant la couleur, le blanc réglable, la luminosité et les 12 effets du sapin Govee H6840 (sauvegarde, ajout du dossier `sapin/custom_components/govee_light_local`, redémarrage, contrôle ; `--retirer` pour revenir en arrière), puis installe la carte « Sapin de Noël »
 - `realtime/sapin_govee.py` : liste ce que le service en ligne de Govee sait lancer sur le sapin (scènes de l'appli, effets DIY enregistrés, instantanés) avec la clé API gratuite ; lecture seule
+- `realtime/sapin_ambiances.py` : fabrique le fichier `packages/sapin.yaml` de Home Assistant (scripts `sapin_ambiance` et `sapin_scene`, commande vers le service Govee, dernière demande faite au sapin) ; écrit par `sapin_setup.py` une fois les scènes lues par `sapin_govee.py`
 - `dashboard/sapin-noel-card.js` : carte « Sapin de Noël » du tableau de bord (sapin miniature animé LED par LED, marche/arrêt, ambiances, luminosité, vue détaillée) ; elle dit toujours ce que fait le vrai sapin et ce qui n'existe qu'à l'écran. Installée par `realtime/sapin_setup.py`
 
 Logs : `journalctl -u jarvis-realtime -f` (micro du salon) et `journalctl -u jarvis-web -f` (tablette)
