@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Sapin Govee H6840 : ce que le service en ligne de Govee sait lancer sur le sapin (scènes, effets DIY, instantanés).
 
-    cd ~/jarvis/realtime && python3 sapin_govee.py
+    cd ~/jarvis/realtime && python3 sapin_govee.py                    # lit la liste des scènes (ne change rien)
+    cd ~/jarvis/realtime && python3 sapin_govee.py --essai            # lance la scène « Snowfall » et montre la réponse de Govee
+    cd ~/jarvis/realtime && python3 sapin_govee.py --essai "Aurora"   # ou la scène nommée
 
 Les effets composés dans l'appli Govee (DIY) et ses scènes ne passent pas par le réseau de la maison : seul le
 service en ligne de Govee sait les lancer. Il demande une clé gratuite, à obtenir dans l'appli Govee Home
@@ -16,11 +18,13 @@ import json
 import os
 import re
 import sys
+import time
 import uuid
 from pathlib import Path
 
 import requests
 
+import sapin_ambiances
 from assist_setup import Arret, load_env
 
 ICI = Path(__file__).resolve().parent
@@ -101,6 +105,41 @@ class Govee:
                 for o in c.get("parameters", {}).get("options", []) if "name" in o]
 
 
+def essai(govee, nom):
+    """Lance une scène directement par le service Govee, sans passer par Home Assistant, et montre ses réponses brutes :
+    pour savoir, quand le sapin ne change pas, si c'est Govee qui refuse ou le sapin qui n'obéit pas."""
+    if not LISTE.exists():
+        raise Arret("Pas encore de liste : lancez d'abord  python3 sapin_govee.py")
+    liste = json.loads(LISTE.read_text())
+    scenes = sapin_ambiances.scenes_du_sapin(liste)
+    if nom not in scenes:
+        raise Arret(f"Scène inconnue : {nom}. Exemples : {', '.join(list(scenes)[:8])}…")
+    sapin = {"sku": liste["sku"], "device": liste["device"]}
+
+    def demander(titre, chemin, charge):
+        r = requests.post(govee.base + chemin, headers=govee.entetes, timeout=30,
+                          json={"requestId": str(uuid.uuid4()), "payload": {**sapin, **charge}})
+        print(f"\n{titre} -> réponse {r.status_code}")
+        print("  " + r.text.replace(liste["device"], "…")[:700])
+        return r
+
+    def etat(titre):
+        r = demander(titre, "/router/api/v1/device/state", {})
+        try:
+            vus = {c.get("instance"): c.get("state", {}).get("value") for c in r.json()["payload"]["capabilities"]}
+            print("  en clair : " + ", ".join(f"{k} = {v!r}" for k, v in vus.items()))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    etat("État du sapin vu par Govee, avant")
+    scene = scenes[nom]
+    demander(f"Scène « {nom} » demandée", "/router/api/v1/device/control", {"capability": {
+        "type": "devices.capabilities.dynamic_scene", "instance": scene["instance"], "value": scene["valeur"]}})
+    time.sleep(4)
+    etat("État du sapin vu par Govee, quatre secondes après")
+    print("\nRegardez le sapin : a-t-il changé ? Copiez tout ce qui précède avec votre réponse.")
+
+
 def montrer(titre, choix):
     print(f"\n{titre} : {len(choix)}")
     if choix:
@@ -111,6 +150,10 @@ def main():
     try:
         load_env()
         govee = Govee(cle())
+        if "--essai" in sys.argv:
+            reste = [a for a in sys.argv[1:] if a != "--essai"]
+            essai(govee, reste[0] if reste else "Snowfall")
+            return
         appareils = govee.appel("GET", "/router/api/v1/user/devices").get("data", [])
         sapins = [a for a in appareils if a.get("sku") == MODELE]
         if len(sapins) != 1:

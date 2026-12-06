@@ -342,7 +342,11 @@ def main():
                 print(f"Home Assistant {'.'.join(map(str, version(ha)))} | sapin : {etat} | réglages : "
                       f"{', '.join(modes) or 'aucun'} | {len(effets)} effets | dossier ajouté : "
                       f"{'oui' if en_place(dossier / 'custom_components' / DOMAINE) else 'non'} | carte : "
-                      f"{'installée' if declaree and (dossier / 'www' / CARTE.name).exists() else 'non installée'}")
+                      f"{'installée' if declaree and (dossier / 'www' / CARTE.name).exists() else 'non installée'} | "
+                      f"ambiances et scènes Govee : {'installées' if scripts_presents(ha) else 'NON installées'}")
+                for note in NOTES[:3]:
+                    e = ha.rest("GET", f"/api/states/{note}", absent=True)
+                    print(f"  {note} = {e['state'] if e else 'absent'}")
             elif "--retirer" in sys.argv:
                 dossier = dossier_ha()
                 cible, paquet = dossier / "custom_components" / DOMAINE, dossier / "packages" / PAQUET
