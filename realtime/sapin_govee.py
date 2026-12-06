@@ -14,6 +14,7 @@ des instantanés du sapin, gardée dans sapin_govee.json. Il n'allume ni ne chan
 import getpass
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -24,20 +25,44 @@ from assist_setup import Arret, load_env
 
 ICI = Path(__file__).resolve().parent
 MODELE = "H6840"
+FORME_CLE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+COMMENTAIRE = "# Clé du service en ligne Govee (scènes et effets DIY du sapin)"
 LISTE = ICI / "sapin_govee.json"
 
 
-def cle():
-    """La clé Govee du config.env ; demandée et rangée si elle n'y est pas encore."""
-    if os.environ.get("GOVEE_API_KEY"):
-        return os.environ["GOVEE_API_KEY"]
-    print("Clé API Govee : appli Govee Home > Profil > roue dentée > « Demander une clé API » (reçue par courriel).")
-    valeur = getpass.getpass("Collez la clé ici (rien ne s'affiche), puis Entrée : ").strip()
-    if not valeur:
-        raise Arret("Aucune clé donnée.")
+def reconnaitre(texte):
+    """La clé telle que Govee l'envoie (36 caractères avec quatre tirets), même collée deux fois ou avec du texte autour."""
+    trouve = FORME_CLE.search(texte or "")
+    return trouve.group(0) if trouve else None
+
+
+def ranger(valeur):
+    """Écrit la clé dans config.env (valeur None : l'en retire)."""
     fichier = ICI / "config.env"
-    lignes = [l for l in fichier.read_text().splitlines() if not l.strip().startswith("GOVEE_API_KEY=")]
-    fichier.write_text("\n".join(lignes).rstrip("\n") + f"\n\n# Clé du service en ligne Govee (scènes et effets DIY du sapin)\nGOVEE_API_KEY={valeur}\n")
+    lignes = [l for l in fichier.read_text().splitlines() if not l.strip().startswith("GOVEE_API_KEY=") and l != COMMENTAIRE]
+    texte = "\n".join(lignes).rstrip("\n") + "\n"
+    fichier.write_text(texte + (f"\n{COMMENTAIRE}\nGOVEE_API_KEY={valeur}\n" if valeur else ""))
+
+
+def cle():
+    """La clé Govee du config.env ; demandée et rangée si elle n'y est pas (ou n'en est pas une)."""
+    rangee = os.environ.get("GOVEE_API_KEY", "")
+    valeur = reconnaitre(rangee)
+    if valeur:
+        if valeur != rangee:
+            ranger(valeur)
+        return valeur
+    print("Clé API Govee : appli Govee Home > Profil > roue dentée > « Demander une clé API » (reçue par courriel).")
+    for essai in range(3):
+        saisie = getpass.getpass("Collez la clé ici (rien ne s'affiche), puis Entrée : ").strip()
+        if not saisie:
+            raise Arret("Aucune clé donnée.")
+        valeur = reconnaitre(saisie) or (saisie if essai == 2 else None)   # au troisième essai, on tente tel quel
+        if valeur:
+            break
+        print(f"  Ce texte ({len(saisie)} caractères) ne ressemble pas à une clé Govee : elle fait 36 caractères, avec quatre\n"
+              "  tirets, par exemple 1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d. Copiez seulement la clé depuis le courriel de Govee.")
+    ranger(valeur)
     print("  ✓ Clé rangée dans config.env")
     return valeur
 
@@ -50,7 +75,14 @@ class Govee:
     def appel(self, methode, chemin, charge=None):
         r = requests.request(methode, self.base + chemin, headers=self.entetes, json=charge, timeout=30)
         if r.status_code in (401, 403):
-            raise Arret("Govee refuse la clé. Pour en donner une autre : supprimez la ligne GOVEE_API_KEY du config.env.")
+            try:
+                dit = r.json().get("message") or r.json().get("msg") or ""
+            except ValueError:
+                dit = r.text[:120]
+            ranger(None)
+            raise Arret(f"Govee refuse cette clé (réponse {r.status_code} {dit}). Je l'ai retirée du config.env.\n"
+                        "  Vérifiez-la dans le courriel de Govee (une clé toute neuve peut mettre quelques minutes à marcher),\n"
+                        "  puis relancez la commande pour la redonner.")
         if r.status_code == 429:
             raise Arret("Govee demande d'attendre (trop de demandes) : réessayez dans quelques minutes.")
         if r.status_code >= 400:
