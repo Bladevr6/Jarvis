@@ -1,0 +1,57 @@
+{
+  "config": {
+    "abort": {
+      "no_devices_found": "Aucun appareil trouvé sur le réseau",
+      "single_instance_allowed": "Déjà configuré. Une seule configuration est possible."
+    },
+    "step": {
+      "confirm": {
+        "description": "Voulez-vous commencer la configuration ?"
+      }
+    }
+  },
+  "entity": {
+    "light": {
+      "govee_light": {
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "aircraft_battle": "Bataille d'avions",
+              "breathe": "Respiration",
+              "bubble": "Bulles",
+              "candlelight": "Lueur de bougie",
+              "countdown": "Compte à rebours",
+              "crossing": "Croisement",
+              "dating": "Rendez-vous galant",
+              "dodging": "Esquive",
+              "energetic": "Énergique",
+              "lottery_machine": "Loterie",
+              "meteor": "Météore",
+              "movie": "Film",
+              "none": "Aucun",
+              "poker": "Poker",
+              "rainbow": "Arc-en-ciel",
+              "ring_toss": "Lancer d'anneaux",
+              "romantic": "Romantique",
+              "snowflake": "Flocon de neige",
+              "stack": "Empilement",
+              "star": "Étoile",
+              "sunrise": "Lever du soleil",
+              "sunset": "Coucher du soleil",
+              "twinkle": "Scintillement",
+              "valentines_day": "Saint-Valentin"
+            }
+          }
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "no_devices_found": {
+      "message": "Aucun appareil trouvé sur le réseau"
+    },
+    "port_in_use": {
+      "message": "Le port {port} est déjà utilisé"
+    }
+  }
+}
