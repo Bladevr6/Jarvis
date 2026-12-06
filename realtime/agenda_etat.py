@@ -57,7 +57,9 @@ def main():
                     ligne += (f" | {len(r.json())} rendez-vous sur 7 jours" if r.status_code == 200
                               else f" | LECTURE REFUSÉE ({r.status_code}) : {r.text[:160]}")
                 print(ligne)
-            en_defaut = [e["title"] for e in ha.rest("GET", "/api/config/config_entries/entry")
+            # Le nom de l'intégration plutôt que son titre : celui d'un agenda Google est une adresse de courriel
+            en_defaut = [f"{e['domain']} ({e['state']}{' : ' + e['reason'] if e.get('reason') else ''})"
+                         for e in ha.rest("GET", "/api/config/config_entries/entry")
                          if e["state"] not in ("loaded", "not_loaded") and not e.get("disabled_by")]
             print("\nIntégrations en défaut : " + (", ".join(en_defaut) or "aucune"))
     except (Arret, requests.RequestException, WebSocketException, OSError, ValueError) as e:
