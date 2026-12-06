@@ -3,6 +3,7 @@
 
     cd ~/jarvis/realtime && python3 sapin_setup.py             # installe ce qui manque (sans risque à relancer)
     cd ~/jarvis/realtime && python3 sapin_setup.py --etat      # dit seulement où on en est, ne change rien
+    cd ~/jarvis/realtime && python3 sapin_setup.py --essai     # essai guidé des ambiances sur le vrai sapin
     cd ~/jarvis/realtime && python3 sapin_setup.py --retirer   # retire les ambiances et le dossier ajouté à l'intégration Govee
 
 Home Assistant 2026.9 ne sait qu'allumer et éteindre ce modèle. Le script ajoute un petit dossier
@@ -330,6 +331,31 @@ def ambiances(ha, dossier):
           "  « mets la balle rebondissante », « mets le sapin en blanc chaud », « baisse la luminosité du sapin à 30 % ».")
 
 
+def essai(ha):
+    """Essai guidé des ambiances PAR Home Assistant, comme le fait la carte : le service Govee répond « accepté »
+    même quand le sapin n'applique pas la scène, seuls les yeux peuvent trancher. L'ordre est voulu : une scène
+    par Internet juste après un blanc, un effet ou une couleur envoyés par le réseau de la maison."""
+    if not scripts_presents(ha):
+        raise Arret("Les ambiances ne sont pas installées : lancez d'abord  python3 sapin_setup.py")
+    resume = []
+    try:
+        print("Essai des ambiances par Home Assistant. Regardez le sapin et répondez o (oui) ou n (non) à chaque étape.\n")
+        for n, ambiance in enumerate(("Blanc chaud", "Neige", "Balle rebondissante", "Arc-en-ciel", "Aurore boréale",
+                                      "Respiration", "Noël traditionnel"), 1):
+            retour = ha.rest("POST", "/api/services/script/sapin_ambiance?return_response", {"ambiance": ambiance})
+            dit = (retour.get("service_response") or {})
+            dit = dit.get("fait") or dit.get("erreur") or str(dit)
+            time.sleep(3)
+            while True:
+                vu = input(f"{n}. « {ambiance} » -> {dit}\n   Le sapin a-t-il changé ? (o/n) : ").strip().lower()[:1]
+                if vu in ("o", "y", "n"):
+                    break
+            resume.append(f"{n}. {ambiance} -> {dit} | sapin changé : {'oui' if vu != 'n' else 'NON'}")
+    except (KeyboardInterrupt, EOFError):
+        resume.append("Essai interrompu")
+    print("\n===== RÉSUMÉ À COPIER =====\n" + "\n".join(resume) + "\n===========================")
+
+
 def main():
     try:
         load_env()
@@ -347,6 +373,8 @@ def main():
                 for note in NOTES[:3]:
                     e = ha.rest("GET", f"/api/states/{note}", absent=True)
                     print(f"  {note} = {e['state'] if e else 'absent'}")
+            elif "--essai" in sys.argv:
+                essai(ha)
             elif "--retirer" in sys.argv:
                 dossier = dossier_ha()
                 cible, paquet = dossier / "custom_components" / DOMAINE, dossier / "packages" / PAQUET
