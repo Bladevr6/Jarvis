@@ -59,7 +59,10 @@ def inventaire():
         "{%- for s in states." + d + " -%}"
         "{{ s.entity_id }} | {{ s.name }} | {{ area_name(s.entity_id) or '?' }} | {{ s.state }}\n"
         "{% endfor -%}" for d in INVENTORY_DOMAINS)
-    lines = [l for l in _ha("POST", "/api/template", {"template": template}).text.splitlines() if l.strip()]
+    # Les scripts du sapin attendent un paramètre que « commander » ne sait pas donner : ils sont réservés à
+    # l'assistant de l'application Home Assistant et à la carte du tableau de bord.
+    lines = [l for l in _ha("POST", "/api/template", {"template": template}).text.splitlines()
+             if l.strip() and not l.startswith("script.sapin_")]
     return "\n".join(lines[:150])
 
 

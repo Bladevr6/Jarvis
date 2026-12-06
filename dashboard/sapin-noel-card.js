@@ -96,7 +96,7 @@ const AMBIANCES = [
   {
     id: 'arc_en_ciel', nom: 'Arc-en-ciel', detail: 'Arc-en-ciel animé', palette: 'arc_en_ciel',
     reel: { type: 'scene', scene: 'rainbow' },
-    phrase: 'Le vrai sapin joue sa propre scène « Arc-en-ciel » ; son dessin peut différer de l’écran.',
+    phrase: 'Effet « Arc-en-ciel » envoyé au vrai sapin ; son dessin peut différer de l’écran.',
     animer(led, t, palette, out) {            // bandes de couleur qui descendent en spirale
       degrade(palette, led.pos * 0.85 + led.tour * 0.4 - t * 0.11, out);
       teinter(out, out, 0.84 + 0.16 * Math.sin(t * 2.3 + led.g1 * TOUR));
@@ -219,7 +219,7 @@ function ambianceDeScene(scene) {
   return {
     id: 'scene:' + scene, nom: 'Scène « ' + nomScene(scene) + ' »', detail: 'Scène intégrée au sapin', palette: 'blanc_froid',
     reel: { type: 'scene', scene },
-    phrase: 'Le vrai sapin joue sa scène « ' + nomScene(scene) + ' ». L’écran ne l’imite pas : simple scintillement.',
+    phrase: 'Scène « ' + nomScene(scene) + ' » envoyée au vrai sapin. L’écran ne l’imite pas : simple scintillement.',
     animer(led, t, palette, out) {
       teinter(out, palette[1], 0.42 + 0.24 * Math.sin(t * 0.8 + led.g1 * TOUR));
     },
@@ -273,16 +273,20 @@ const effetEnCours = (entite) => {
   return effet && normaliser(effet) !== 'none' ? effet : null;
 };
 
-// La couleur que Home Assistant relit sur le vrai sapin (un blanc réglable est rendu par une teinte approchée).
-function couleurReelle(entite) {
+// La couleur que Home Assistant relit sur le vrai sapin (un blanc réglable est rendu par une teinte approchée) ;
+// null s'il ne relit aucune couleur (noir, ou rien).
+function couleurRelue(entite) {
   const a = entite ? entite.attributes : {};
   if (a.color_mode === 'color_temp' && a.color_temp_kelvin) {
     const froid = lisser((a.color_temp_kelvin - 2700) / 3800), chaud = PALETTES.blanc_chaud.couleurs[0], bleu = PALETTES.blanc_froid.couleurs[0];
     return chaud.map((v, i) => Math.round(v + (bleu[i] - v) * froid));
   }
   const rgb = a.rgb_color;
-  return rgb && rgb[0] + rgb[1] + rgb[2] > 30 ? rgb : PALETTES.blanc_chaud.couleurs[1];
+  return Array.isArray(rgb) && rgb[0] + rgb[1] + rgb[2] > 30 ? rgb : null;
 }
+const couleurReelle = (entite) => couleurRelue(entite) || PALETTES.blanc_chaud.couleurs[1];   // à défaut : teinte neutre à l'écran
+
+const texteErreur = (erreur) => (erreur && (erreur.message || (erreur.error && erreur.error.message))) || 'liaison avec Home Assistant perdue';
 
 /*
  * Décide, pour une ambiance, CE QUI PART VERS LE VRAI SAPIN et LA PHRASE qui le dit. Les deux sortent de la
@@ -294,7 +298,7 @@ function resoudreReel(ambiance, palette, cap, surcharge) {
   const reel = surcharge || ambiance.reel;
   if (reel.type === 'actuel') {
     return { type: 'actuel', court: 'couleur actuelle',
-      phrase: 'Home Assistant relit cette couleur sur le vrai sapin. Un effet lancé depuis l’appli Govee ne lui est pas visible.' };
+      phrase: 'Home Assistant relit cette couleur sur le vrai sapin. Un effet lancé ailleurs (appli Govee…) ne lui est pas visible.' };
   }
   if (reel.type === 'script') {
     return { type: 'script', script: reel.script, court: 'script',
@@ -311,7 +315,7 @@ function resoudreReel(ambiance, palette, cap, surcharge) {
         phrase: 'À l’écran seulement : ce sapin ne propose pas de scène « ' + nomScene(reel.scene) + ' » à Home Assistant.' };
     }
     return { type: 'scene', scene, donnees: { effect: scene }, court: 'scène ' + nomScene(scene),
-      phrase: surcharge ? 'Le vrai sapin joue sa propre scène « ' + nomScene(scene) + ' » ; son dessin peut différer de l’écran.' : ambiance.phrase };
+      phrase: surcharge ? 'Scène « ' + nomScene(scene) + ' » envoyée au vrai sapin ; son dessin peut différer de l’écran.' : ambiance.phrase };
   }
   if (reel.type === 'couleur') {
     const nom = reel.nom || (reel.rgb ? 'ton' : palette.unie);
@@ -674,7 +678,7 @@ const AIDE_PAR_DEFAUT = 'input_select.sapin_ambiance';   // helper suivi d'offic
 const SCRIPT_AMBIANCE = 'sapin_ambiance', SCRIPT_SCENE = 'sapin_scene';
 const AIDE_SCENE = 'input_text.sapin_scene', AIDE_REEL = 'input_text.sapin_reel', AIDE_HEURE = 'input_datetime.sapin_demande';
 const CHOIX_SCENE = 'Scène Govee';
-const DELAI_SCRIPT = 12000;   // ms laissés au script pour noter sa demande avant de relire les helpers
+const DELAI_SCRIPT = 25000;   // ms laissés au script pour répondre (l'appel à Govee peut durer une quinzaine de secondes)
 const REGLAGES_DEFAUT = { ambiance: 'arc_en_ciel', palette: 'auto', vitesse: 1, luminosite: 0.8, auto: false, autoMinutes: 5 };
 const DELAI_REFLET = 35000;  // ms : Home Assistant relit le sapin toutes les 30 s ; avant, son état peut dater
 const DUREE_FONDU = 700;      // ms, fondu enchaîné entre deux ambiances
@@ -740,7 +744,14 @@ class SapinNoelCard extends HTMLElement {
     this._ips = borner(Number(config.fps) || 24, 5, 60);
     this._cle = 'sapin-noel-card:' + config.entity;
     try { Object.assign(this._reglages, JSON.parse(localStorage.getItem(this._cle) || '{}')); } catch (_) { /* stockage indisponible : réglages par défaut */ }
-    if (!trouverAmbiance(this._reglages.ambiance)) this._reglages.ambiance = REGLAGES_DEFAUT.ambiance;
+    const r = this._reglages, nombre = (v, min, max, defaut) => (typeof v === 'number' && v >= min && v <= max ? v : defaut);
+    r.vitesse = nombre(r.vitesse, 0.25, 3, REGLAGES_DEFAUT.vitesse);
+    r.luminosite = nombre(r.luminosite, 0, 1, REGLAGES_DEFAUT.luminosite);
+    r.autoMinutes = [1, 5, 15, 30, 60].includes(r.autoMinutes) ? r.autoMinutes : REGLAGES_DEFAUT.autoMinutes;
+    r.auto = r.auto === true;
+    if (typeof r.palette !== 'string') r.palette = REGLAGES_DEFAUT.palette;
+    if (typeof r.choix !== 'string') delete r.choix;
+    if (typeof r.ambiance !== 'string' || !trouverAmbiance(r.ambiance)) r.ambiance = REGLAGES_DEFAUT.ambiance;
     this._construire();
     this._dejaLu = false;          // nouvelle configuration : relire le vrai sapin
     this._aideVue = undefined;
@@ -752,16 +763,13 @@ class SapinNoelCard extends HTMLElement {
     if (!this._config) return;
     if (!this._config.mood_entity && hass.states[AIDE_PAR_DEFAUT]) this._config = { ...this._config, mood_entity: AIDE_PAR_DEFAUT };
     const entite = hass.states[this._config.entity];
-    const aide = this._config.mood_entity ? hass.states[this._config.mood_entity] : undefined;
-    const notes = [hass.states[AIDE_SCENE], hass.states[AIDE_REEL], hass.states[AIDE_HEURE]];
     const pilote = !!(hass.services.script && hass.services.script[SCRIPT_AMBIANCE] && hass.states[AIDE_PAR_DEFAUT]);
+    const aide = pilote ? hass.states[AIDE_PAR_DEFAUT] : this._config.mood_entity ? hass.states[this._config.mood_entity] : undefined;
+    const notes = [hass.states[AIDE_SCENE], hass.states[AIDE_REEL], hass.states[AIDE_HEURE]];
     if (entite === this._entite && aide === this._aide && pilote === this._pilote && this._dejaLu
       && notes.every((n, i) => n === this._notes[i])) return;   // rien de neuf pour cette carte
     const avant = this._entite;
-    if (aide !== this._aide || notes[1] !== this._notes[1] || notes[2] !== this._notes[2]) {   // un script a noté une demande
-      this._refletFin = 0;
-      if (pilote) this._erreur = null;
-    }
+    if (pilote && (aide !== this._aide || notes[1] !== this._notes[1])) this._erreur = null;   // une demande plus récente a abouti
     this._entite = entite;
     this._aide = aide;
     this._notes = notes;
@@ -953,7 +961,7 @@ class SapinNoelCard extends HTMLElement {
       const choix = this._aide ? this._aide.state : '', ambiance = ambianceDepuisTexte(choix), scene = this._note(0);
       if (ambiance) { this._changerAmbiance(ambiance.id); return; }
       if (choix === CHOIX_SCENE && scene) { this._changerAmbiance('scene:' + scene); return; }
-      this._changerAmbiance(effet ? ambianceDeScene(effet).id : AMBIANCE_UNIE.id);   // réglé ailleurs : ce que Home Assistant relit
+      this._changerAmbiance(AMBIANCE_UNIE.id);   // réglé ailleurs : la couleur relue (l'effet, lui, ne se relit pas)
       return;
     }
     if (effet) {
@@ -1036,10 +1044,13 @@ class SapinNoelCard extends HTMLElement {
       const demande = this._note(1), instant = this._notes[2] && this._notes[2].attributes.timestamp;
       const heure = instant ? new Date(instant * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '';
       if (demande) return { ton: 'reel', icone: 'mdi:check-circle-outline', texte: `Demandé au sapin${heure ? ' à ' + heure : ''} : ${demande}.` };
-      return { ton: 'reel', icone: 'mdi:check-circle-outline',
-        texte: `Le vrai sapin joue sa scène « ${nomScene(effetEnCours(this._entite) || '')} ». L’écran ne l’imite pas : simple scintillement.` };
+      return { ton: 'approx', icone: 'mdi:help-circle-outline', texte: 'Aucune demande notée : Home Assistant ne sait pas ce que joue le sapin.' };
     }
     const reel = this._reel();
+    if (reel.type === 'actuel' && !couleurRelue(this._entite)) {
+      return { ton: 'approx', icone: 'mdi:help-circle-outline',
+        texte: 'Home Assistant ne relit pas de couleur sur le sapin : scintillement par défaut à l’écran. Un effet lancé ailleurs ne lui est pas visible.' };
+    }
     if (reel.type === 'scene' && !effetEnCours(this._entite) && performance.now() >= (this._refletFin || 0)) {
       return { ton: 'approx', icone: 'mdi:help-circle-outline',
         texte: `Home Assistant ne sait pas relire l’effet du sapin : rechoisir « ${this._ambiance().nom} » pour être sûr qu’il le joue.` };
@@ -1076,13 +1087,8 @@ class SapinNoelCard extends HTMLElement {
     racine.querySelector('.choix span').textContent = ambiance.nom;
     racine.querySelector('[data-role="nuancier"]').innerHTML = this._palette().couleurs.map((c) => `<i style="background:rgb(${c.join(',')})"></i>`).join('');
 
-    const pct = Math.round(this._luminosite() * 100);
-    pour('[data-role="pct"]', (e) => { e.textContent = pct + ' %'; });
-    pour('[data-reglage="luminosite"]', (e) => {
-      if (this._glisse == null) e.value = pct;
-      e.style.setProperty('--pct', pct + '%');
-      e.disabled = !cap.joignable || (!cap.luminosite && !cap.allume);
-    });
+    this._montrerLuminosite();
+    pour('[data-reglage="luminosite"]', (e) => { e.disabled = !cap.joignable || (!cap.luminosite && !cap.allume); });
     pour('[data-role="marque-luminosite"]', (e) => { e.textContent = cap.luminosite ? '' : 'à l’écran'; e.hidden = cap.luminosite; });
 
     pour('.verite', (e) => {
@@ -1090,8 +1096,23 @@ class SapinNoelCard extends HTMLElement {
       e.querySelector('ha-icon').setAttribute('icon', verite.icone);
       e.querySelector('span').textContent = verite.texte;
     });
-    if (this._sapinDetail) this._rafraichirDetail();
+    if (this._sapinDetail && this._detailOuvert()) this._rafraichirDetail();   // fermée : elle sera rafraîchie à l'ouverture
     this._regler();
+  }
+
+  // Pourcentage et curseurs de luminosité seulement (appelé à chaque pas du doigt sur le curseur).
+  _montrerLuminosite() {
+    const pct = Math.round(this._luminosite() * 100);
+    this.shadowRoot.querySelectorAll('[data-role="pct"]').forEach((e) => { e.textContent = pct + ' %'; });
+    this.shadowRoot.querySelectorAll('[data-reglage="luminosite"]').forEach((e) => {
+      if (this._glisse == null) e.value = pct;
+      e.style.setProperty('--pct', pct + '%');
+    });
+  }
+
+  // Remplace le contenu d'un bloc seulement s'il a changé : les boutons gardent le doigt et le focus posés dessus.
+  _poser(element, html) {
+    if (element._html !== html) { element._html = html; element.innerHTML = html; }
   }
 
   _rafraichirDetail() {
@@ -1115,9 +1136,9 @@ class SapinNoelCard extends HTMLElement {
     role('commande').textContent = d ? `Dernière commande envoyée par cette carte (${d.heure}) : ${d.texte}` : 'Aucune commande envoyée par cette carte depuis son affichage.';
 
     marque('marque-ambiances', piloteAmbiance, this._pilote ? 'vrai sapin : une scène Govee ou une couleur' : 'vrai sapin : une couleur ou une scène', 'à l’écran');
-    role('tuiles').innerHTML = AMBIANCES.map((a) => `<button class="tuile" data-ambiance="${a.id}" aria-pressed="${a.id === r.ambiance}">
+    this._poser(role('tuiles'), AMBIANCES.map((a) => `<button class="tuile" data-ambiance="${a.id}" aria-pressed="${a.id === r.ambiance}">
       ${nuancier((PALETTES[r.palette] || PALETTES[a.palette]).couleurs)}<b>${a.nom}</b><small>${a.detail}</small>
-      <small class="reel-court">Vrai sapin : ${echapper(this._court(a))}</small></button>`).join('');
+      <small class="reel-court">Vrai sapin : ${echapper(this._court(a))}</small></button>`).join(''));
     // Scènes jouées par le sapin lui-même : celles de l'appli Govee en mode piloté, sinon ses effets locaux.
     const scenes = govee.length ? govee : cap.effets, filtre = normaliser(this._filtre || '');
     role('bloc-scenes').hidden = !scenes.length;
@@ -1126,8 +1147,8 @@ class SapinNoelCard extends HTMLElement {
       ? 'Jouées par le sapin lui-même. Une douzaine passent par le réseau de la maison, les autres par le service en ligne de Govee (Internet nécessaire). '
       : 'Jouées par le sapin lui-même. ') + 'L’écran ne sait pas les imiter : il montre un simple scintillement.';
     detail.querySelector('.filtre').hidden = scenes.length < 20;
-    role('scenes').innerHTML = scenes.filter((s) => !filtre || normaliser(s + ' ' + nomScene(s)).includes(filtre))
-      .map((s) => `<button class="puce" data-ambiance="scene:${echapper(s)}" aria-pressed="${r.ambiance === 'scene:' + s || (!this._pilote && this._reel().scene === s)}">${echapper(nomScene(s))}</button>`).join('');
+    this._poser(role('scenes'), scenes.filter((s) => !filtre || normaliser(s + ' ' + nomScene(s)).includes(filtre))
+      .map((s) => `<button class="puce" data-ambiance="scene:${echapper(s)}" aria-pressed="${r.ambiance === 'scene:' + s || (!this._pilote && this._reel().scene === s)}">${echapper(nomScene(s))}</button>`).join(''));
 
     const vitesse = detail.querySelector('[data-reglage="vitesse"]');
     vitesse.value = Math.round(r.vitesse * 100);
@@ -1214,7 +1235,7 @@ class SapinNoelCard extends HTMLElement {
     const champ = evenement.target, reglage = champ.dataset.reglage;
     if (reglage === 'luminosite') {
       const valeur = Number(champ.value) / 100;
-      if (!relache) { this._glisse = valeur; this._rafraichir(); return; }       // pendant le glissement : aperçu seulement
+      if (!relache) { this._glisse = valeur; this._montrerLuminosite(); if (!this._image) this._regler(); return; }   // aperçu seulement
       this._glisse = null;
       if (this._cap.luminosite) {
         this._attenteLuminosite = { valeur, fin: performance.now() + 4000 };
@@ -1254,6 +1275,11 @@ class SapinNoelCard extends HTMLElement {
   _choisirAmbiance(id) {
     const ambiance = trouverAmbiance(id);
     if (!ambiance) return;
+    if (!this._cap.joignable) {
+      this._signaler('Sapin injoignable : rien ne lui a été envoyé.');
+      this._rafraichir();
+      return;
+    }
     this._changerAmbiance(id);
     this._reglages.choix = id;
     this._enregistrer();
@@ -1292,18 +1318,22 @@ class SapinNoelCard extends HTMLElement {
     this._derniereCommande = { heure: new Date().toLocaleTimeString('fr-FR'), texte: `script.${script} · ${details}` };
     this._hass.callService('script', script, donnees, undefined, false, true).then((retour) => {
       const reponse = (retour && retour.response) || {};
-      if (reponse.erreur) this._erreur = reponse.erreur;
+      if (reponse.erreur) this._signaler(reponse.erreur);
     }).catch((erreur) => {
-      this._erreur = (erreur && erreur.message) || String(erreur);
-    }).finally(() => {
-      if (this._erreur) {       // refus : l'écran revient à la dernière demande réussie, le message s'efface de lui-même
-        this._refletFin = 0;
-        this._aligner();
-        clearTimeout(this._erreurMinuteur);
-        this._erreurMinuteur = setTimeout(() => { this._erreur = null; this._rafraichir(); }, 20000);
-      }
+      this._signaler(texteErreur(erreur));
+    }).finally(() => {     // le script a répondu : ses notes sont écrites, l'écran s'aligne dessus (réussite comme refus)
+      this._refletFin = 0;
+      clearTimeout(this._refletMinuteur);
+      this._aligner();
       this._rafraichir();
     });
+  }
+
+  // Affiche un refus sur la ligne du bas ; il s'efface de lui-même.
+  _signaler(message) {
+    this._erreur = message;
+    clearTimeout(this._erreurMinuteur);
+    this._erreurMinuteur = setTimeout(() => { this._erreur = null; this._rafraichir(); }, 20000);
   }
 
   _envoyerAmbiance() {
@@ -1321,7 +1351,7 @@ class SapinNoelCard extends HTMLElement {
     const details = Object.entries(donnees).map(([cle, valeur]) => `${cle}: ${Array.isArray(valeur) ? valeur.join(', ') : valeur}`).join(' · ');
     this._derniereCommande = { heure: new Date().toLocaleTimeString('fr-FR'), texte: `${domaine}.${service} → ${entite}${details ? ' · ' + details : ''}` };
     this._hass.callService(domaine, service, donnees, { entity_id: entite }).catch((erreur) => {
-      this._erreur = (erreur && erreur.message) || String(erreur);
+      this._signaler(texteErreur(erreur));
       this._occupe = false;
       this._rafraichir();
     });
@@ -1345,7 +1375,7 @@ class SapinNoelCard extends HTMLElement {
       if (allume) this._peindre(performance.now()); else this._cible.eteindre();   // image fixe
     }
     if (regardee && allume && this._reglages.auto) {
-      if (!this._minuteur) this._minuteur = setTimeout(() => { this._minuteur = 0; this._ambianceSuivante(); }, this._reglages.autoMinutes * 60000);
+      if (!this._minuteur) this._minuteur = setTimeout(() => { this._minuteur = 0; this._ambianceSuivante(); }, Math.max(1, this._reglages.autoMinutes) * 60000);
     } else {
       this._arreterMinuteur();
     }

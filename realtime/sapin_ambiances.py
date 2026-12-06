@@ -46,15 +46,26 @@ def simplifier(texte):
 
 
 def scenes_du_sapin(liste):
-    """{nom affiché: comment la lancer} à partir de la liste lue par sapin_govee.py (scènes de l'appli, puis DIY)."""
+    """{nom affiché: comment la lancer} à partir de la liste lue par sapin_govee.py (scènes de l'appli, puis DIY).
+    Deux scènes de même nom sont numérotées ; un nom que Home Assistant prendrait pour un gabarit est écarté."""
     scenes = {}
+
+    def ajouter(nom, lancement):
+        nom = " ".join(str(nom).split())[:90]
+        if not nom or any(marque in nom for marque in ("{{", "{%", "{#")):
+            return
+        libre, n = nom, 2
+        while libre in scenes:
+            libre, n = f"{nom} ({n})", n + 1
+        scenes[libre] = lancement
+
     for s in liste.get("scenes", []):
-        if s["name"] not in scenes:   # Govee donne parfois deux fois le même nom : on garde la première
-            scenes[s["name"]] = {"instance": "lightScene", "valeur": s["value"]}
-            if s["name"] in EFFETS_LOCAUX:
-                scenes[s["name"]]["effet"] = EFFETS_LOCAUX[s["name"]]
+        lancement = {"instance": "lightScene", "valeur": s["value"]}
+        if s["name"] in EFFETS_LOCAUX and s["name"] not in scenes:
+            lancement["effet"] = EFFETS_LOCAUX[s["name"]]
+        ajouter(s["name"], lancement)
     for d in liste.get("diy", []):
-        scenes[f"{d['name']} (DIY)"] = {"instance": "diyScene", "valeur": d["value"]}
+        ajouter(f"{' '.join(str(d['name']).split())[:80]} (DIY)", {"instance": "diyScene", "valeur": d["value"]})
     return scenes
 
 
@@ -101,7 +112,7 @@ def construire(liste, adresse="https://openapi.api.govee.com", entite=ENTITE):
 # Les repères @...@ sont remplacés par construire(). Tout le reste est du YAML Home Assistant ordinaire.
 GABARIT = r"""# Sapin de Noël Govee @MODELE@ : ambiances, scènes Govee, dernière demande.
 # Fichier écrit par realtime/sapin_setup.py d'après la liste lue par sapin_govee.py : ne pas le modifier à la main.
-# Pour tout retirer : supprimer ce fichier puis redémarrer Home Assistant.
+# Pour tout retirer : python3 sapin_setup.py --retirer (ou supprimer ce fichier puis redémarrer Home Assistant).
 
 rest_command:
   sapin_govee:
@@ -124,14 +135,18 @@ input_select:
 input_text:
   sapin_scene:
     name: Sapin - scène Govee demandée
-    max: 100
+    max: 255
   sapin_reel:
     name: Sapin - dernière demande
     max: 255
 
 input_datetime:
   sapin_demande:
-    name: Sapin - heure de la dernière demande
+    name: Sapin - heure de la dernière demande aboutie
+    has_date: true
+    has_time: true
+  sapin_marque:
+    name: Sapin - marque des scripts (usage interne)
     has_date: true
     has_time: true
 
@@ -141,7 +156,7 @@ script:
     icon: mdi:pine-tree
     description: >-
       Lance sur le sapin de Noël du jardin une scène de l'appli Govee ou un effet DIY enregistré, par son nom.
-      Une douzaine sont jouées par le réseau de la maison, les autres passent par le service en ligne de Govee.
+      Une douzaine sont envoyées par le réseau de la maison, les autres passent par le service en ligne de Govee.
     mode: queued
     fields:
       scene:
@@ -159,6 +174,7 @@ script:
       - variables:
           choix: "{{ scenes.get(scene) }}"
           affichee: "{{ ambiance | default('@SCENE_GOVEE@', true) }}"
+          etait_allume: "{{ is_state('@ENTITE@', 'on') }}"
       - if: "{{ choix is none }}"
         then:
           - variables:
@@ -166,22 +182,31 @@ script:
                 {{ {"erreur": "Le sapin ne connaît pas la scène " ~ scene ~ "."} }}
           - stop: Scène inconnue
             response_variable: reponse
+      - if: "{{ states('@ENTITE@') in ('unavailable', 'unknown') }}"
+        then:   # Home Assistant ignorerait la demande sans rien dire : on ne note pas une demande jamais partie
+          - variables:
+              reponse: >-
+                {{ {"erreur": "Home Assistant ne joint pas le sapin (débranché ou hors Wi-Fi) : rien ne lui a été envoyé."} }}
+          - stop: Sapin injoignable
+            response_variable: reponse
+      # La marque dit à l'automatisation « réglé ailleurs » que les changements qui suivent viennent d'ici
       - action: input_datetime.set_datetime
-        target: {entity_id: input_datetime.sapin_demande}
+        target: {entity_id: input_datetime.sapin_marque}
         data: {timestamp: "{{ now().timestamp() }}"}
       - if: "{{ 'effet' in choix }}"
         then:
           - action: light.turn_on
             target: {entity_id: @ENTITE@}
             data: {effect: "{{ choix.effet }}"}
+          - if: "{{ state_attr('@ENTITE@', 'effect') != choix.effet }}"
+            then:
+              - variables:
+                  reponse: >-
+                    {{ {"erreur": "Home Assistant n'a pas pu envoyer l'effet " ~ scene ~ " au sapin. Rien n'a été noté."} }}
+              - stop: Effet refusé
+                response_variable: reponse
         else:
-          - if: "{{ state_attr('@ENTITE@', 'effect') not in (none, 'none') }}"
-            then:   # Home Assistant oublie ainsi l'effet local en cours, que la scène Govee va remplacer
-              - action: light.turn_on
-                target: {entity_id: @ENTITE@}
-                data: {effect: none}
-              - delay: {milliseconds: 600}
-          - if: "{{ not is_state('@ENTITE@', 'on') }}"
+          - if: "{{ not etait_allume }}"
             then:
               - action: light.turn_on
                 target: {entity_id: @ENTITE@}
@@ -192,30 +217,42 @@ script:
               valeur: "{{ choix.valeur }}"
             response_variable: retour
             continue_on_error: true
-          - if: "{{ retour is not defined or retour.status != 200 or (retour.content.code | default(200)) != 200 }}"
+          - if: >-
+              {{ retour is not defined or retour.status != 200 or retour.content is not mapping
+              or retour.content.code | default(0) != 200 }}
             then:
+              - if: "{{ not etait_allume }}"
+                then:   # il était éteint : on le remet comme il était
+                  - action: light.turn_off
+                    target: {entity_id: @ENTITE@}
               - variables:
                   reponse: >-
-                    {{ {"erreur": "Le service en ligne de Govee n'a pas accepté la scène " ~ scene
-                    ~ " (Internet coupé, ou trop de demandes). Le sapin n'a pas changé."} }}
-              - stop: Govee n'a pas répondu
+                    {% set statut = retour.status if retour is defined else 0 %}
+                    {{ {"erreur": ("La clé Govee est refusée : relancer sapin_govee.py sur le Pi."
+                    if statut in (401, 403) else
+                    "Le service en ligne de Govee n'a pas lancé la scène " ~ scene
+                    ~ " (Internet coupé, ou trop de demandes). Le sapin n'a pas changé.")} }}
+              - stop: Govee n'a pas lancé la scène
                 response_variable: reponse
       - variables:
           fait: >-
-            {{ ("effet « " ~ scene ~ " » du sapin (par le réseau de la maison)") if "effet" in choix
-            else ("scène Govee « " ~ scene ~ " » (par Internet)") }}
+            {{ ("effet « " ~ scene ~ " », par le réseau de la maison") if "effet" in choix
+            else ("scène Govee « " ~ scene ~ " », par Internet (acceptée par Govee)") }}
       - action: input_text.set_value
         target: {entity_id: input_text.sapin_scene}
         data: {value: "{{ scene }}"}
       - action: input_text.set_value
         target: {entity_id: input_text.sapin_reel}
         data: {value: "{{ fait }}"}
+      - action: input_datetime.set_datetime
+        target: {entity_id: input_datetime.sapin_demande}
+        data: {timestamp: "{{ now().timestamp() }}"}
       - action: input_select.select_option
         target: {entity_id: input_select.sapin_ambiance}
         data: {option: "{{ affichee }}"}
       - variables:
           reponse: >-
-            {{ {"fait": "Le sapin a reçu : " ~ fait ~ "."} }}
+            {{ {"fait": "Demandé au sapin : " ~ fait ~ "."} }}
       - stop: Fait
         response_variable: reponse
 
@@ -223,10 +260,11 @@ script:
     alias: "Sapin : ambiance"
     icon: mdi:pine-tree
     description: >-
-      Change l'ambiance lumineuse du sapin de Noël du jardin : arc-en-ciel, balle rebondissante, Noël traditionnel, aurore
-      boréale, cascade, vague tournante, blanc chaud, neige, multicolore, respiration. À utiliser quand on demande
-      une ambiance du sapin : « active l'arc-en-ciel », « mets la balle rebondissante », « mode Noël traditionnel ».
-      La réponse dit ce que le vrai sapin fait réellement : le répéter tel quel, sans rien ajouter.
+      Change l'ambiance lumineuse du sapin de Noël du jardin : arc-en-ciel, balle rebondissante, Noël traditionnel,
+      aurore boréale, cascade, vague tournante, blanc chaud, neige, multicolore, respiration. À utiliser quand on
+      demande une ambiance du sapin : « active l'arc-en-ciel », « mets la balle rebondissante », « mode Noël
+      traditionnel ». La réponse dit ce qui a été demandé au sapin, ou pourquoi rien n'est parti : la répéter telle
+      quelle, sans rien ajouter. Home Assistant ne peut pas vérifier ce que le sapin joue ensuite.
     mode: queued
     fields:
       ambiance:
@@ -254,8 +292,15 @@ script:
             response_variable: reponse
           - stop: Fait
             response_variable: reponse
+      - if: "{{ states('@ENTITE@') in ('unavailable', 'unknown') }}"
+        then:
+          - variables:
+              reponse: >-
+                {{ {"erreur": "Home Assistant ne joint pas le sapin (débranché ou hors Wi-Fi) : rien ne lui a été envoyé."} }}
+          - stop: Sapin injoignable
+            response_variable: reponse
       - action: input_datetime.set_datetime
-        target: {entity_id: input_datetime.sapin_demande}
+        target: {entity_id: input_datetime.sapin_marque}
         data: {timestamp: "{{ now().timestamp() }}"}
       - if: "{{ 'lumiere' in choix and 'rgb_color' in choix.lumiere }}"
         then:
@@ -269,20 +314,23 @@ script:
             data: {color_temp_kelvin: "{{ choix.lumiere.color_temp_kelvin }}"}
       - variables:
           fait: >-
-            {{ (choix.dit ~ " ; l'animation « " ~ ambiance ~ " » n'existe qu'à l'écran") if "lumiere" in choix
-            else ("rien de changé ; l'animation « " ~ ambiance ~ " » n'existe qu'à l'écran") }}
+            {{ (choix.dit ~ ", par le réseau de la maison ; l'animation « " ~ ambiance ~ " » n'existe qu'à l'écran")
+            if "lumiere" in choix else ("rien de changé sur le sapin ; l'animation « " ~ ambiance ~ " » n'existe qu'à l'écran") }}
       - action: input_text.set_value
         target: {entity_id: input_text.sapin_scene}
         data: {value: ""}
       - action: input_text.set_value
         target: {entity_id: input_text.sapin_reel}
         data: {value: "{{ fait }}"}
+      - action: input_datetime.set_datetime
+        target: {entity_id: input_datetime.sapin_demande}
+        data: {timestamp: "{{ now().timestamp() }}"}
       - action: input_select.select_option
         target: {entity_id: input_select.sapin_ambiance}
         data: {option: "{{ ambiance }}"}
       - variables:
           reponse: >-
-            {{ {"fait": "Le sapin a reçu : " ~ fait ~ "."} }}
+            {{ {"fait": "Demandé au sapin : " ~ fait ~ "."} }}
       - stop: Fait
         response_variable: reponse
 
@@ -290,19 +338,40 @@ automation:
   - id: sapin_regle_ailleurs
     alias: "Sapin : réglé ailleurs"
     description: >-
-      Quand la couleur ou l'effet du sapin change sans passer par les ambiances (autre carte, « mets le sapin en
-      bleu »...), la carte du sapin revient sur « @ACTUELLE@ ». Créé par sapin_setup.py.
+      Quand la couleur ou l'effet du sapin est changé sans passer par les ambiances (autre carte, « mets le sapin en
+      bleu », appli Govee vue par Home Assistant), la carte du sapin revient sur « @ACTUELLE@ ». Créé par sapin_setup.py.
     mode: single
+    max_exceeded: silent
     triggers:
-      - {trigger: state, entity_id: @ENTITE@, attribute: rgb_color}
-      - {trigger: state, entity_id: @ENTITE@, attribute: color_temp_kelvin}
-      - {trigger: state, entity_id: @ENTITE@, attribute: effect}
+      # une couleur ou un effet demandé au sapin par Home Assistant, d'où que vienne la demande
+      - trigger: event
+        event_type: call_service
+        event_data: {domain: light, service: turn_on}
+        id: commande
+      # une couleur que Home Assistant relit différente sur le sapin
+      - {trigger: state, entity_id: @ENTITE@, attribute: rgb_color, id: relu}
+      - {trigger: state, entity_id: @ENTITE@, attribute: color_temp_kelvin, id: relu}
     conditions:
       - condition: template
+        value_template: "{{ not is_state('input_select.sapin_ambiance', '@ACTUELLE@') }}"
+      - condition: template
         value_template: >-
-          {{ trigger.from_state is not none and trigger.from_state.state == 'on' and trigger.to_state.state == 'on'
-          and not is_state('input_select.sapin_ambiance', '@ACTUELLE@')
-          and now().timestamp() - (state_attr('input_datetime.sapin_demande', 'timestamp') | float(0)) > 45 }}
+          {% set marque = states.input_datetime.sapin_marque %}
+          {% set nous = marque.context.id if marque else '' %}
+          {% if trigger.id == 'commande' %}
+            {% set d = trigger.event.data.service_data | default({}, true) %}
+            {% set cibles = d.entity_id | default([], true) %}
+            {% set cibles = [cibles] if cibles is string else cibles %}
+            {{ '@ENTITE@' in cibles and trigger.event.context.id != nous
+               and d.keys() | select('in', ['rgb_color', 'color_temp_kelvin', 'effect', 'hs_color', 'xy_color', 'color_name',
+               'kelvin', 'color_temp', 'rgbw_color', 'rgbww_color', 'white']) | list | count > 0 }}
+          {% else %}
+            {% set c = trigger.to_state.context %}
+            {{ trigger.from_state is not none and trigger.from_state.state == 'on' and trigger.to_state.state == 'on'
+               and c.id != nous
+               and (c.user_id is not none or c.parent_id is not none
+               or now().timestamp() - (state_attr('input_datetime.sapin_marque', 'timestamp') | float(0)) > 45) }}
+          {% endif %}
     actions:
       - action: input_text.set_value
         target: {entity_id: input_text.sapin_scene}

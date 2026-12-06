@@ -71,6 +71,7 @@ class Govee:
     def __init__(self, valeur):
         self.base = os.environ.get("GOVEE_API_URL", "https://openapi.api.govee.com").rstrip("/")
         self.entetes = {"Govee-API-Key": valeur, "Content-Type": "application/json"}
+        self.acceptee = False   # devient vrai dès que Govee a répondu normalement avec cette clé
 
     def appel(self, methode, chemin, charge=None):
         r = requests.request(methode, self.base + chemin, headers=self.entetes, json=charge, timeout=30)
@@ -79,6 +80,8 @@ class Govee:
                 dit = r.json().get("message") or r.json().get("msg") or ""
             except ValueError:
                 dit = r.text[:120]
+            if self.acceptee:   # la clé vient de servir : c'est cette demande-ci que Govee refuse, pas la clé
+                raise Arret(f"Govee a refusé la demande {chemin} (réponse {r.status_code} {dit}).")
             ranger(None)
             raise Arret(f"Govee refuse cette clé (réponse {r.status_code} {dit}). Je l'ai retirée du config.env.\n"
                         "  Vérifiez-la dans le courriel de Govee (une clé toute neuve peut mettre quelques minutes à marcher),\n"
@@ -87,6 +90,7 @@ class Govee:
             raise Arret("Govee demande d'attendre (trop de demandes) : réessayez dans quelques minutes.")
         if r.status_code >= 400:
             raise Arret(f"Govee a répondu {r.status_code} à {chemin} : {r.text[:200]}")
+        self.acceptee = True
         return r.json()
 
     def options(self, chemin, appareil):
@@ -121,6 +125,8 @@ def main():
             "diy": govee.options("/router/api/v1/device/diy-scenes", sapin),
             "instantanes": [o for o in capacites.get("snapshot", {}).get("parameters", {}).get("options", []) if "name" in o],
         }
+        if not resultat["scenes"]:   # réponse vide ou inattendue : ne pas écraser une liste qui marche
+            raise Arret("Govee n'a renvoyé aucune scène pour le sapin : la liste déjà enregistrée, s'il y en a une, est gardée.")
         LISTE.write_text(json.dumps(resultat, ensure_ascii=False, indent=1))
         print(f"\nSapin « {resultat['nom']} » vu par Govee. Réglages proposés : {', '.join(resultat['capacites'])}")
         montrer("Scènes de l'appli", resultat["scenes"])

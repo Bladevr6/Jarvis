@@ -47,7 +47,8 @@ LISTE = Path(__file__).resolve().parent / "sapin_govee.json"   # scènes du sapi
 PAQUET = "sapin.yaml"
 SECRET = "govee_api_key"
 SCRIPTS = ("script.sapin_ambiance", "script.sapin_scene")
-NOTES = ("input_select.sapin_ambiance", "input_text.sapin_scene", "input_text.sapin_reel", "input_datetime.sapin_demande")
+NOTES = ("input_select.sapin_ambiance", "input_text.sapin_scene", "input_text.sapin_reel", "input_datetime.sapin_demande",
+         "input_datetime.sapin_marque")
 SURNOM = "Sapin"
 # Ce qui ne sert pas à revenir en arrière et pèse lourd : historique, anciennes sauvegardes, sons, journaux
 HORS_SAUVEGARDE = ("home-assistant_v2.db*", "backups", "tts", "deps", "*.log*")
@@ -277,7 +278,10 @@ def ambiances(ha, dossier):
     if not re.search(r"^\s*packages:\s*!include_dir_named\s+packages\s*$", lire(dossier / "configuration.yaml") or "", re.M):
         raise Arret("configuration.yaml n'inclut pas le dossier « packages » : les scènes Govee ne sont pas installées.")
     paquet, secrets = dossier / "packages" / PAQUET, dossier / "secrets.yaml"
-    voulu = sapin_ambiances.construire(json.loads(LISTE.read_text()), os.environ.get("GOVEE_API_URL", "https://openapi.api.govee.com"))
+    liste = json.loads(LISTE.read_text())
+    if not sapin_ambiances.scenes_du_sapin(liste):
+        raise Arret("La liste des scènes du sapin est vide : relancez  python3 sapin_govee.py  avant ce script.")
+    voulu = sapin_ambiances.construire(liste, os.environ.get("GOVEE_API_URL", "https://openapi.api.govee.com"))
     avant_paquet, avant_secrets = lire(paquet), lire(secrets)   # None : le fichier n'existait pas
     lignes = [l for l in (avant_secrets or "").splitlines() if not l.startswith(SECRET + ":")]
     secrets_voulus = ("\n".join(lignes).rstrip("\n") + "\n").lstrip("\n") + f'{SECRET}: "{cle}"\n'
@@ -285,41 +289,45 @@ def ambiances(ha, dossier):
         sauvegarder(dossier)
         print("Installation des ambiances et des scènes Govee dans Home Assistant…")
         domaines = {d["domain"] for d in ha.rest("GET", "/api/services")}
-        ecrire(secrets, secrets_voulus)
+
+        def remettre():
+            """Le package d'avant (ou aucun) ; la clé reste dans secrets.yaml, où elle ne gêne rien."""
+            ecrire(paquet, avant_paquet if avant_paquet != voulu else None)
+            return "le package du sapin a été " + ("remis comme avant." if avant_paquet not in (None, voulu) else "retiré.")
+
+        ecrire(secrets, secrets_voulus)   # la clé d'abord : un package sans sa clé ferait démarrer Home Assistant en mode de secours
         ecrire(paquet, voulu)
-
-        def annuler(raison):
-            ecrire(paquet, avant_paquet)
-            ecrire(secrets, avant_secrets)
-            return Arret(f"{raison}\n  Les fichiers ont été remis comme avant.")
-
-        # Home Assistant classe en simples « avertissements » les réglages qu'il refusera de charger : on les lit aussi
-        controle = ha.rest("POST", "/api/config/core/check_config")
-        reproches = " ".join(str(controle.get(k) or "") for k in ("errors", "warnings"))
-        if controle.get("result") != "valid" or PAQUET in reproches or "sapin_" in reproches:
-            raise annuler(f"Home Assistant refuse le nouveau réglage : {reproches.strip()[:300]}")
-        if {"rest_command", "input_datetime", "input_select", "input_text", "script", "automation"} <= domaines:
-            for domaine in ("rest_command", "input_select", "input_text", "input_datetime", "script", "automation"):
-                ha.rest("POST", f"/api/services/{domaine}/reload", {})
-            time.sleep(3)
-        else:   # un type de réglage que Home Assistant n'a encore jamais chargé : il faut le redémarrer
-            redemarrer(ha)
-        if not scripts_presents(ha):
-            ecrire(paquet, avant_paquet)
-            ecrire(secrets, avant_secrets)
-            redemarrer(ha)
-            raise Arret("Home Assistant n'a pas chargé les scripts du sapin : les fichiers ont été remis comme avant.")
+        try:
+            # Home Assistant classe en simples « avertissements » les réglages qu'il refusera de charger : on les lit aussi
+            controle = ha.rest("POST", "/api/config/core/check_config")
+            reproches = " ".join(str(controle.get(k) or "") for k in ("errors", "warnings"))
+            if controle.get("result") != "valid" or PAQUET in reproches or "sapin_" in reproches:
+                raise Arret(f"Home Assistant refuse le nouveau réglage : {reproches.strip()[:300]}\n  Rien n'a été rechargé ; {remettre()}")
+            if {"rest_command", "input_datetime", "input_select", "input_text", "script", "automation"} <= domaines:
+                for domaine in ("rest_command", "input_select", "input_text", "input_datetime", "script", "automation"):
+                    ha.rest("POST", f"/api/services/{domaine}/reload", {})
+                time.sleep(3)
+            else:   # un type de réglage que Home Assistant n'a encore jamais chargé : il faut le redémarrer
+                redemarrer(ha)
+            if not scripts_presents(ha):
+                suite = remettre()
+                redemarrer(ha)
+                raise Arret(f"Home Assistant n'a pas chargé les scripts du sapin : {suite}")
+        except Arret:
+            raise
+        except BaseException:   # liaison coupée, Ctrl+C... : ne pas laisser en place un réglage qui n'a pas été contrôlé
+            print(f"\n✗ Installation interrompue : {remettre()} Relancez ce script quand Home Assistant répond.")
+            raise
     # Voix : Jarvis utilise le script des ambiances ; le reste ne lui sert à rien et alourdirait ses consignes
     ha.cmd("homeassistant/expose_entity", assistants=["conversation"], entity_ids=[SCRIPTS[0]], should_expose=True)
     ha.cmd("homeassistant/expose_entity", assistants=["conversation"], entity_ids=[SCRIPTS[1], *NOTES], should_expose=False)
     connus = ha.cmd("config/entity_registry/get", entity_id=ENTITE).get("aliases") or []
     if SURNOM not in connus:   # « null » garde le nom d'origine (« Sapin jardin ») à côté du surnom
         ha.cmd("config/entity_registry/update", entity_id=ENTITE, aliases=[*(connus or [None]), SURNOM])
-    liste = json.loads(LISTE.read_text())
     print(f"✓ Ambiances et scènes Govee installées : {len(sapin_ambiances.scenes_du_sapin(liste))} scènes, "
           f"{len(sapin_ambiances.AMBIANCES)} ambiances.")
-    print("  À la voix : « allume le sapin », « active l'arc-en-ciel », « mets la balle rebondissante »,\n"
-          "  « mets le sapin en blanc chaud », « baisse la luminosité du sapin à 30 % », « éteins le sapin ».")
+    print("  À la voix, avec « Hey Jarvis » de l'application Home Assistant : « allume le sapin », « active l'arc-en-ciel »,\n"
+          "  « mets la balle rebondissante », « mets le sapin en blanc chaud », « baisse la luminosité du sapin à 30 % ».")
 
 
 def main():
