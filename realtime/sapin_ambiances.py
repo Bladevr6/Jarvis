@@ -21,7 +21,7 @@ ACTUELLE, SCENE_GOVEE = "Couleur actuelle", "Scène Govee"   # états du choix d
 # Un effet DIY enregistré dans l'appli Govee sous le nom exact d'une ambiance passe avant tout le reste.
 AMBIANCES = [
     ("Arc-en-ciel", "Rainbow", {"rgb_color": [255, 45, 45]}, "rouge uni"),
-    ("Rouge et or", None, {"rgb_color": [255, 40, 25]}, "rouge uni"),
+    ("Balle rebondissante", None, {"rgb_color": [70, 140, 255]}, "bleu uni"),
     ("Noël traditionnel", "Classic Christmas", {"rgb_color": [30, 200, 70]}, "vert uni"),
     ("Aurore boréale", "Aurora", {"rgb_color": [40, 225, 140]}, "vert émeraude uni"),
     ("Cascade", "Meteor Fall", {"rgb_color": [70, 160, 255]}, "bleu glacier uni"),
@@ -223,9 +223,9 @@ script:
     alias: "Sapin : ambiance"
     icon: mdi:pine-tree
     description: >-
-      Change l'ambiance lumineuse du sapin de Noël du jardin : arc-en-ciel, rouge et or, Noël traditionnel, aurore
+      Change l'ambiance lumineuse du sapin de Noël du jardin : arc-en-ciel, balle rebondissante, Noël traditionnel, aurore
       boréale, cascade, vague tournante, blanc chaud, neige, multicolore, respiration. À utiliser quand on demande
-      une ambiance du sapin : « active l'arc-en-ciel », « mets le sapin en rouge et or », « mode Noël traditionnel ».
+      une ambiance du sapin : « active l'arc-en-ciel », « mets la balle rebondissante », « mode Noël traditionnel ».
       La réponse dit ce que le vrai sapin fait réellement : le répéter tel quel, sans rien ajouter.
     mode: queued
     fields:

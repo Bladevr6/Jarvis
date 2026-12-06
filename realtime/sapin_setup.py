@@ -318,7 +318,7 @@ def ambiances(ha, dossier):
     liste = json.loads(LISTE.read_text())
     print(f"✓ Ambiances et scènes Govee installées : {len(sapin_ambiances.scenes_du_sapin(liste))} scènes, "
           f"{len(sapin_ambiances.AMBIANCES)} ambiances.")
-    print("  À la voix : « allume le sapin », « mets le sapin en rouge et or », « active l'arc-en-ciel »,\n"
+    print("  À la voix : « allume le sapin », « active l'arc-en-ciel », « mets la balle rebondissante »,\n"
           "  « mets le sapin en blanc chaud », « baisse la luminosité du sapin à 30 % », « éteins le sapin ».")
 
 
