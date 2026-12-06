@@ -224,7 +224,16 @@ function ambianceDeScene(scene) {
   };
 }
 
-const trouverAmbiance = (id) => AMBIANCES.find((a) => a.id === id)
+// Le vrai sapin est sur une simple couleur, réglée ailleurs (autre carte, voix, application) : l'écran la montre
+// telle quelle. Cette ambiance n'est pas proposée dans les menus : la carte y passe d'elle-même.
+const AMBIANCE_UNIE = {
+  id: 'unie', nom: 'Couleur unie', detail: 'La couleur actuelle du vrai sapin', palette: 'blanc_chaud', reel: { type: 'actuel' },
+  animer(led, t, palette, out) {
+    teinter(out, palette[0], 0.8 + 0.2 * Math.sin(t * 1.1 + led.g1 * TOUR));
+  },
+};
+
+const trouverAmbiance = (id) => AMBIANCES.find((a) => a.id === id) || (id === AMBIANCE_UNIE.id ? AMBIANCE_UNIE : null)
   || (String(id).startsWith('scene:') ? ambianceDeScene(String(id).slice(6)) : null);
 
 // Retrouve une ambiance à partir d'un texte libre (état d'un helper, option d'un input_select).
@@ -261,6 +270,17 @@ const effetEnCours = (entite) => {
   return effet && normaliser(effet) !== 'none' ? effet : null;
 };
 
+// La couleur que Home Assistant relit sur le vrai sapin (un blanc réglable est rendu par une teinte approchée).
+function couleurReelle(entite) {
+  const a = entite ? entite.attributes : {};
+  if (a.color_mode === 'color_temp' && a.color_temp_kelvin) {
+    const froid = lisser((a.color_temp_kelvin - 2700) / 3800), chaud = PALETTES.blanc_chaud.couleurs[0], bleu = PALETTES.blanc_froid.couleurs[0];
+    return chaud.map((v, i) => Math.round(v + (bleu[i] - v) * froid));
+  }
+  const rgb = a.rgb_color;
+  return rgb && rgb[0] + rgb[1] + rgb[2] > 30 ? rgb : PALETTES.blanc_chaud.couleurs[1];
+}
+
 /*
  * Décide, pour une ambiance, CE QUI PART VERS LE VRAI SAPIN et LA PHRASE qui le dit. Les deux sortent de la
  * même fonction : la carte ne peut donc pas afficher autre chose que ce qu'elle envoie.
@@ -269,6 +289,10 @@ const effetEnCours = (entite) => {
  */
 function resoudreReel(ambiance, palette, cap, surcharge) {
   const reel = surcharge || ambiance.reel;
+  if (reel.type === 'actuel') {
+    return { type: 'actuel', court: 'couleur actuelle',
+      phrase: 'D’après Home Assistant, le vrai sapin est sur cette couleur unie. Choisir une ambiance pour l’animer.' };
+  }
   if (reel.type === 'script') {
     return { type: 'script', script: reel.script, court: 'script',
       phrase: 'Ambiance confiée au script « ' + reel.script + ' » : la carte ne sait pas ce que fait le vrai sapin.' };
@@ -640,6 +664,7 @@ const STYLE = `
 
 const AIDE_PAR_DEFAUT = 'input_select.sapin_ambiance';   // helper suivi d'office s'il existe (commandes vocales)
 const REGLAGES_DEFAUT = { ambiance: 'arc_en_ciel', palette: 'auto', vitesse: 1, luminosite: 0.8, auto: false, autoMinutes: 5 };
+const DELAI_REFLET = 35000;  // ms : Home Assistant relit le sapin toutes les 30 s ; avant, son état peut dater
 const DUREE_FONDU = 700;      // ms, fondu enchaîné entre deux ambiances
 const IMAGES_DETAIL = 30;     // images par seconde au plus dans la vue détaillée (la carte : clé « fps », 24 par défaut)
 const nuancier = (couleurs) => `<span class="nuancier">${couleurs.map((c) => `<i style="background:rgb(${c.join(',')})"></i>`).join('')}</span>`;
@@ -703,6 +728,8 @@ class SapinNoelCard extends HTMLElement {
     try { Object.assign(this._reglages, JSON.parse(localStorage.getItem(this._cle) || '{}')); } catch (_) { /* stockage indisponible : réglages par défaut */ }
     if (!trouverAmbiance(this._reglages.ambiance)) this._reglages.ambiance = REGLAGES_DEFAUT.ambiance;
     this._construire();
+    this._dejaLu = false;          // nouvelle configuration : relire le vrai sapin
+    this._aideVue = undefined;
     if (this._hass) this.hass = this._hass;
   }
 
@@ -746,6 +773,7 @@ class SapinNoelCard extends HTMLElement {
     this._mouvement.removeEventListener('change', this._surMouvement);
     document.removeEventListener('visibilitychange', this._surPageVisible);
     this._visible = false;
+    clearTimeout(this._refletMinuteur);
     for (const dialogue of this.shadowRoot.querySelectorAll('dialog[open]')) dialogue.close();
     this._regler();
   }
@@ -862,26 +890,63 @@ class SapinNoelCard extends HTMLElement {
 
   _suivre(avant) {
     if (this._config.mood_entity) {
-      // Le helper fait foi : un script (commande vocale) y écrit l'ambiance, la carte suit à l'écran sans rien renvoyer.
+      // Le helper dit quelle ambiance a été demandée ailleurs (commande vocale, autre écran).
       const texte = this._aide ? this._aide.state : null;
-      if (texte === this._aideVue) return;
-      this._aideVue = texte;
-      const ambiance = ambianceDepuisTexte(texte);
-      if (ambiance) this._changerAmbiance(ambiance.id);
+      if (texte !== this._aideVue) {
+        const premiereLecture = this._aideVue === undefined;
+        this._aideVue = texte;
+        if (!premiereLecture) this._attendreReflet();   // une commande vient de partir vers le sapin
+      }
+    }
+    this._aligner(avant);
+  }
+
+  // L'ambiance demandée en dernier : par la voix ou un autre écran (helper), sinon sur cette carte.
+  _demandee() {
+    const aide = this._config.mood_entity && this._aide ? ambianceDepuisTexte(this._aide.state) : null;
+    return aide || trouverAmbiance(this._reglages.choix);
+  }
+
+  // Cette ambiance est-elle compatible avec ce que Home Assistant relit sur le vrai sapin ?
+  _coherente(ambiance, demandee) {
+    const reel = this._reel(ambiance);
+    if (reel.type === 'couleur' || reel.type === 'blanc') return !ecartAvecLeReel(reel, this._entite);
+    // Une scène sans effet annoncé : Home Assistant l'oublie en redémarrant, le sapin la joue peut-être encore.
+    if (reel.type === 'scene') return !!demandee && ambiance.id === demandee.id && !this._sceneAnnulee;
+    return true;
+  }
+
+  // Met l'écran d'accord avec le vrai sapin : sa scène, l'ambiance demandée si elle lui correspond, sinon sa couleur.
+  _aligner(avant) {
+    if (!this._cap.joignable || !this._cap.allume) return;
+    const effet = effetEnCours(this._entite);
+    if (effet) this._sceneAnnulee = false;
+    else if (avant && avant.state === 'on' && effetEnCours(avant)) this._sceneAnnulee = true;   // une couleur a été choisie ailleurs
+    if (performance.now() < (this._refletFin || 0)) return;
+    if (effet) {
+      this._changerAmbiance((AMBIANCES.find((a) => this._reel(a).scene === effet) || ambianceDeScene(effet)).id);
       return;
     }
-    // Sans helper : si Home Assistant annonce une nouvelle scène sur le vrai sapin, l'écran s'aligne.
-    const effet = effetEnCours(this._entite);
-    if (!effet || (avant && effet === effetEnCours(avant))) return;
-    const ambiance = AMBIANCES.find((a) => this._reel(a).scene === effet) || ambianceDeScene(effet);
-    this._changerAmbiance(ambiance.id);
+    const demandee = this._demandee();
+    const gardee = [demandee, this._ambiance()].find((a) => a && this._coherente(a, demandee));
+    this._changerAmbiance((gardee || AMBIANCE_UNIE).id);
+  }
+
+  // Après une commande, on attend que Home Assistant ait relu le sapin avant de comparer de nouveau.
+  _attendreReflet() {
+    this._refletFin = performance.now() + DELAI_REFLET;
+    clearTimeout(this._refletMinuteur);
+    this._refletMinuteur = setTimeout(() => { this._aligner(); this._rafraichir(); }, DELAI_REFLET + 300);
   }
 
   /* ---- état courant */
 
   _ambiance() { return trouverAmbiance(this._reglages.ambiance) || AMBIANCES[0]; }
 
-  _palette(ambiance = this._ambiance()) { return PALETTES[this._reglages.palette] || PALETTES[ambiance.palette]; }
+  _palette(ambiance = this._ambiance()) {
+    if (ambiance.id === AMBIANCE_UNIE.id) return { nom: 'Couleur du sapin', unie: 'couleur actuelle', couleurs: [couleurReelle(this._entite)] };
+    return PALETTES[this._reglages.palette] || PALETTES[ambiance.palette];
+  }
 
   _reel(ambiance = this._ambiance()) {
     return resoudreReel(ambiance, this._palette(ambiance), this._cap, this._config.commandes[ambiance.id]);
@@ -910,13 +975,18 @@ class SapinNoelCard extends HTMLElement {
     if (!cap.joignable) return { ton: 'alerte', icone: 'mdi:lan-disconnect', texte: 'Home Assistant ne joint plus le vrai sapin : l’écran reste éteint.' };
     if (!cap.allume) return { ton: 'eteint', icone: 'mdi:power-sleep', texte: 'Le vrai sapin est éteint, comme à l’écran.' };
     const reel = this._reel();
-    const ecart = ecartAvecLeReel(reel, this._entite);
+    if (reel.type === 'scene' && !effetEnCours(this._entite) && performance.now() >= (this._refletFin || 0)) {
+      return { ton: 'approx', icone: 'mdi:help-circle-outline',
+        texte: `Home Assistant ne sait pas relire l’effet du sapin : rechoisir « ${this._ambiance().nom} » pour être sûr qu’il le joue.` };
+    }
+    const ecart = performance.now() < (this._refletFin || 0) ? null : ecartAvecLeReel(reel, this._entite);
     if (ecart) {
       return { ton: 'alerte', icone: 'mdi:alert-circle-outline',
         texte: `D’après Home Assistant, le vrai sapin est sur autre chose (${ecart}). Rechoisir l’ambiance pour la lui envoyer.` };
     }
     const tons = { scene: ['reel', 'mdi:check-circle-outline'], couleur: ['approx', 'mdi:approximately-equal'], blanc: ['approx', 'mdi:approximately-equal'],
-      script: ['ecran', 'mdi:script-text-outline'], rien: ['ecran', 'mdi:monitor'], ecran: ['ecran', 'mdi:monitor'] };
+      script: ['ecran', 'mdi:script-text-outline'], rien: ['ecran', 'mdi:monitor'], ecran: ['ecran', 'mdi:monitor'],
+      actuel: ['reel', 'mdi:lightbulb-on-outline'] };
     return { ton: tons[reel.type][0], icone: tons[reel.type][1], texte: reel.phrase };
   }
 
@@ -1104,6 +1174,8 @@ class SapinNoelCard extends HTMLElement {
     const ambiance = trouverAmbiance(id);
     if (!ambiance) return;
     this._changerAmbiance(id);
+    this._reglages.choix = id;
+    this._enregistrer();
     this._ecrireAide(ambiance);
     this._envoyerAmbiance();
     this._arreterMinuteur();       // le mode automatique repart pour un intervalle complet
@@ -1128,6 +1200,8 @@ class SapinNoelCard extends HTMLElement {
   _envoyerAmbiance() {
     if (!this._cap.joignable) return;
     const reel = this._reel();
+    this._sceneAnnulee = false;
+    this._attendreReflet();
     if (reel.type === 'script') this._appeler('script', 'turn_on', {}, reel.script);
     else if (reel.donnees) this._appeler('light', 'turn_on', reel.donnees);
     else if (!this._cap.allume) this._appeler('light', 'turn_on', {});            // choisir une ambiance allume le sapin
