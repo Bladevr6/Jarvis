@@ -224,10 +224,11 @@ function ambianceDeScene(scene) {
   };
 }
 
-// Le vrai sapin est sur une simple couleur, réglée ailleurs (autre carte, voix, application) : l'écran la montre
-// telle quelle. Cette ambiance n'est pas proposée dans les menus : la carte y passe d'elle-même.
+// Le vrai sapin a été réglé ailleurs (autre carte, voix, application Govee) : l'écran montre la couleur que
+// Home Assistant relit sur lui. Un effet lancé depuis l'application Govee (DIY, scène) reste invisible pour
+// Home Assistant : la phrase le dit. Cette ambiance n'est pas proposée dans les menus : la carte y passe d'elle-même.
 const AMBIANCE_UNIE = {
-  id: 'unie', nom: 'Couleur unie', detail: 'La couleur actuelle du vrai sapin', palette: 'blanc_chaud', reel: { type: 'actuel' },
+  id: 'unie', nom: 'Couleur actuelle', detail: 'La couleur que Home Assistant relit sur le vrai sapin', palette: 'blanc_chaud', reel: { type: 'actuel' },
   animer(led, t, palette, out) {
     teinter(out, palette[0], 0.8 + 0.2 * Math.sin(t * 1.1 + led.g1 * TOUR));
   },
@@ -291,7 +292,7 @@ function resoudreReel(ambiance, palette, cap, surcharge) {
   const reel = surcharge || ambiance.reel;
   if (reel.type === 'actuel') {
     return { type: 'actuel', court: 'couleur actuelle',
-      phrase: 'D’après Home Assistant, le vrai sapin est sur cette couleur unie. Choisir une ambiance pour l’animer.' };
+      phrase: 'Home Assistant relit cette couleur sur le vrai sapin. Un effet lancé depuis l’appli Govee ne lui est pas visible.' };
   }
   if (reel.type === 'script') {
     return { type: 'script', script: reel.script, court: 'script',
