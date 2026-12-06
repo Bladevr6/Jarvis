@@ -393,6 +393,11 @@ views:
             tap_action:
               action: toggle
 
+          # Sapin extérieur animé (carte maison : dashboard/www/sapin-card.js, voir dashboard/README.md)
+          - type: custom:sapin-card
+            entity: light.sapin_exterieur   # à adapter : la vraie entité du sapin (light.* ou switch.*)
+            name: Sapin extérieur
+
           # Stores
           - type: custom:bubble-card
             card_type: separator

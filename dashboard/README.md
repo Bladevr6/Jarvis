@@ -66,3 +66,66 @@ Pour afficher le fichier sur le Pi afin de le copier : `cat ~/jarvis/dashboard/j
   doit être celle affichée par `tailscale serve status` sur le Pi (voir « Jarvis sur la tablette » dans le README
   principal). Un `git pull` ne met pas à jour le tableau de bord : il faut recoller `jarvis.yaml` dans l'éditeur
   de configuration brute.
+
+## 5. Carte du sapin extérieur
+
+Une carte maison (aucune installation HACS) : un sapin dessiné dans la neige dont les LED s'allument et
+clignotent quand le sapin est allumé, avec le bouton Allumer/Éteindre. Toucher le sapin l'allume ou l'éteint aussi.
+Selon ce que sait faire le sapin, la carte ajoute la luminosité, les couleurs et la liste des animations.
+Elle marche avec une lumière (`light.*`, par exemple une guirlande Govee, Twinkly, Hue…) comme avec une simple
+prise connectée (`switch.*`) : dans ce cas, seulement allumer/éteindre.
+
+### Installation (une seule fois)
+
+Sur le Pi :
+
+```
+cd ~/jarvis && git pull
+sudo mkdir -p /home/jarvis/ha/www
+sudo cp dashboard/www/sapin-card.js /home/jarvis/ha/www/
+```
+
+Si le dossier `www` n'existait pas encore, redémarrer Home Assistant (Paramètres → Système → Redémarrer).
+
+Puis dans Home Assistant : **Paramètres → Tableaux de bord → menu ⋮ (en haut à droite) → Ressources →
+Ajouter une ressource** :
+
+- URL : `/local/sapin-card.js?v=1`
+- Type : **Module JavaScript**
+
+(si « Ressources » n'apparaît pas : profil utilisateur → activer le **mode avancé**).
+
+Recoller ensuite `jarvis.yaml` dans l'éditeur de configuration brute, et recharger la page (Ctrl+F5 ;
+sur la tablette, fermer et rouvrir l'application).
+
+### Régler la carte
+
+Dans `jarvis.yaml`, remplacer `light.sapin_exterieur` par la vraie entité du sapin
+(Paramètres → Appareils et services → Entités, chercher « sapin »). Si l'entité est fausse, la carte l'affiche
+en rouge. Options en plus, toutes facultatives :
+
+```yaml
+- type: custom:sapin-card
+  entity: light.sapin_exterieur
+  name: Sapin extérieur
+  power_entity: sensor.sapin_puissance        # consommation en W, si la prise la mesure
+  couleur_led: "#ffc77a"                      # couleur des LED dessinées pour une prise (sinon multicolore)
+  # Réglages Govee comme sur la vidéo, s'ils existent :
+  scene_entity: select.sapin_scene
+  music_switch: switch.sapin_music_mode
+  music_mode_entity: select.sapin_music_mode
+  sensitivity_entity: number.sapin_music_sensitivity
+  refresh_entity: button.sapin_refresh_scenes
+  # Ou n'importe quelle autre entité (select, switch, number, button, script) :
+  extras:
+    - entity: switch.sapin_minuterie
+      name: Minuterie
+```
+
+### Mise à jour de la carte
+
+```
+cd ~/jarvis && git pull && sudo cp dashboard/www/sapin-card.js /home/jarvis/ha/www/
+```
+
+Puis dans Ressources, changer la fin de l'URL (`?v=1` → `?v=2`, etc.) pour que la tablette prenne la nouvelle version.
