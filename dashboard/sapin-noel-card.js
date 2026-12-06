@@ -61,7 +61,7 @@ const echapper = (texte) => String(texte).replace(/[&<>"]/g, (c) => ({ '&': '&am
 // lui envoyer qu'une couleur pour tout le sapin. « kelvin » : palette blanche, envoyée en température de blanc.
 const PALETTES = {
   arc_en_ciel: { nom: 'Arc-en-ciel', unie: 'rouge', couleurs: [[255, 45, 45], [255, 150, 0], [255, 230, 0], [50, 220, 90], [0, 170, 255], [150, 80, 255]] },
-  balle: { nom: 'Balle rebondissante', unie: 'bleu', couleurs: [[40, 120, 255], [0, 200, 255], [255, 60, 120], [255, 150, 40], [90, 255, 190]] },
+  balle: { nom: 'Balle rebondissante', unie: 'bleu', couleurs: [[40, 120, 255], [0, 200, 255], [255, 80, 170], [255, 150, 40], [90, 255, 190]] },
   noel: { nom: 'Noël', unie: 'vert', couleurs: [[30, 200, 70], [255, 35, 30], [255, 244, 225]] },
   aurore: { nom: 'Aurore', unie: 'vert émeraude', couleurs: [[40, 225, 140], [30, 200, 220], [140, 90, 255]] },
   glace: { nom: 'Glace', unie: 'bleu glacier', couleurs: [[70, 160, 255], [200, 235, 255], [40, 90, 255]] },
@@ -92,6 +92,10 @@ const PALETTES = {
 const PHRASE_COULEUR = 'Le vrai sapin affiche seulement un {couleur} uni (approximation).';
 const PHRASE_ECRAN = 'À l’écran seulement : le vrai sapin garde son réglage.';
 
+// Les balles de « Balle rebondissante » : [couleur dans la palette, rayon (part de la hauteur du sapin), rebonds par seconde, décalage].
+// Réglées d'après une vidéo du vrai sapin : le bleu domine (deux balles), puis une cyan, une rose et une petite orange.
+const BALLES = [[0, 0.24, 0.36, 0], [1, 0.16, 0.44, 0.37], [2, 0.12, 0.52, 0.71], [3, 0.08, 0.61, 0.19], [0, 0.17, 0.4, 0.55]];
+
 const AMBIANCES = [
   {
     id: 'arc_en_ciel', nom: 'Arc-en-ciel', detail: 'Arc-en-ciel animé', palette: 'arc_en_ciel',
@@ -103,26 +107,27 @@ const AMBIANCES = [
     },
   },
   {
-    id: 'balle', nom: 'Balle rebondissante', detail: 'Balles de lumière qui rebondissent', palette: 'balle',
+    id: 'balle', nom: 'Balle rebondissante', detail: 'Grosses balles de lumière qui rebondissent', palette: 'balle',
     reel: { type: 'couleur' }, phrase: PHRASE_COULEUR,
-    animer(led, t, palette, out) {            // tout le sapin reste allumé ; deux balles d'une autre couleur rebondissent sur chaque tige
+    animer(led, t, palette, out) {            // d'après le vrai sapin filmé : étoile rose, sapin sombre, grosses balles de points lumineux
       const n = palette.length;
-      if (led.etoile) { teinter(out, palette[0], 0.8 + 0.2 * Math.sin(t * 2 + led.g1 * TOUR)); return; }
-      teinter(out, palette[(led.tige & 1) % n], 0.8 + 0.1 * Math.sin(t * 1.3 + led.g1 * TOUR));   // fond vif : les deux premières couleurs
-      let eclat = 0, balle = null;
-      for (let b = 0; b < 2; b++) {
-        const graine = led.tige * 7 + b;
-        const cours = t * (0.45 + 0.4 * alea(graine, 21)) + alea(graine, 22), rebond = Math.floor(cours), p = cours - rebond;
-        const hauteur = 0.35 + 0.6 * alea(graine, 23 + rebond);                    // chaque rebond monte à sa propre hauteur
-        const ecart = Math.abs(led.pos - (1 - hauteur * (1 - (2 * p - 1) ** 2)));   // pos : 1 à la base, 0 au sommet
-        const e = ecart < 0.07 ? 1 - ecart / 0.07 : 0;
-        if (e > eclat) { eclat = e; balle = palette[(2 + Math.floor(alea(graine, 24) * Math.max(1, n - 2))) % n]; }   // couleurs suivantes
+      if (led.etoile) { teinter(out, palette[2 % n], 0.85 + 0.15 * Math.sin(t * 2 + led.g1 * TOUR)); return; }
+      teinter(out, palette[0], 0.2 + 0.05 * Math.sin(t * 1.3 + led.g1 * TOUR));   // hors des balles, le sapin est presque éteint
+      let eclat = 0, couleur = null;
+      for (let b = 0; b < BALLES.length; b++) {
+        const balle = BALLES[b], rayon = balle[1], sol = 1 - rayon * 0.5;          // au sol, la balle s'écrase à moitié
+        const cours = t * balle[2] + balle[3] + 0.05 * Math.sin(led.tour * TOUR + b * 2);   // léger retard d'une tige à l'autre : la balle penche
+        const rebond = Math.floor(cours), p = cours - rebond;
+        const hauteur = 0.5 + 0.5 * alea(b, 23 + rebond);                          // chaque rebond monte à sa propre hauteur
+        const ecart = Math.abs(led.pos - (sol - hauteur * (sol - 0.1) * (1 - (2 * p - 1) ** 2)));   // pos : 1 à la base, 0 au sommet
+        const e = ecart < rayon ? 1 - (ecart / rayon) ** 2 : 0;
+        if (e > eclat) { eclat = e; couleur = palette[balle[0] % n]; }
       }
-      if (balle) {       // la balle couvre le fond, avec un cœur presque blanc
-        const coeur = eclat > 0.75 ? (eclat - 0.75) * 2.4 : 0;
-        out[0] += (balle[0] + (255 - balle[0]) * coeur - out[0]) * eclat;
-        out[1] += (balle[1] + (255 - balle[1]) * coeur - out[1]) * eclat;
-        out[2] += (balle[2] + (255 - balle[2]) * coeur - out[2]) * eclat;
+      if (couleur) {     // dans la balle : points qui scintillent, quelques-uns presque blancs
+        const blanc = led.g2 > 0.85 ? 0.6 : 0.12, force = eclat * (0.8 + 0.2 * Math.sin(t * 5 + led.g1 * TOUR));
+        out[0] += (couleur[0] + (255 - couleur[0]) * blanc - out[0]) * force;
+        out[1] += (couleur[1] + (255 - couleur[1]) * blanc - out[1]) * force;
+        out[2] += (couleur[2] + (255 - couleur[2]) * blanc - out[2]) * force;
       }
     },
   },
