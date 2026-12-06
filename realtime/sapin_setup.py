@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Sapin Govee H6840 : donne à Home Assistant sa couleur, son blanc réglable, sa luminosité et ses effets.
+"""Sapin Govee H6840 : ses vrais réglages dans Home Assistant, et la carte « Sapin de Noël » du tableau de bord.
 
-    cd ~/jarvis/realtime && python3 sapin_setup.py             # installe : sauvegarde, copie, redémarrage, contrôle
+    cd ~/jarvis/realtime && python3 sapin_setup.py             # installe ce qui manque (sans risque à relancer)
     cd ~/jarvis/realtime && python3 sapin_setup.py --etat      # dit seulement où on en est, ne change rien
-    cd ~/jarvis/realtime && python3 sapin_setup.py --retirer   # remet tout comme avant
+    cd ~/jarvis/realtime && python3 sapin_setup.py --retirer   # retire le dossier ajouté à l'intégration Govee
 
 Home Assistant 2026.9 ne sait qu'allumer et éteindre ce modèle. Le script ajoute un petit dossier
 (sapin/custom_components/govee_light_local) qui apprend le H6840 à l'intégration officielle « Govee lights
 local » ; elle reste en place, avec la même entité et les mêmes automatisations. Rien d'autre n'est modifié.
 Avant d'y toucher, le dossier de Home Assistant est sauvegardé dans ~/sauvegardes-ha. Si le sapin ne répond
 plus correctement après l'installation, le script retire le dossier de lui-même.
+
+Il copie ensuite la carte animée (dashboard/sapin-noel-card.js) dans le dossier www de Home Assistant et la
+déclare dans les ressources du tableau de bord. Il n'ajoute pas la carte au tableau de bord : cela se fait à
+la main (« + », puis chercher « Sapin »), à l'endroit voulu. Pour l'enlever, supprimer la carte du tableau de bord.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -20,13 +25,16 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import requests
+from websockets.exceptions import WebSocketException
 
 from assist_setup import HA, Arret, load_env
 
 ENTITE = "light.h6840"
 DOMAINE = "govee_light_local"
 SOURCE = Path(__file__).resolve().parent.parent / "sapin" / "custom_components" / DOMAINE
+CARTE = Path(__file__).resolve().parent.parent / "dashboard" / "sapin-noel-card.js"
 SAUVEGARDES = Path.home() / "sauvegardes-ha"
+GARDEES = 5   # sauvegardes conservées (les plus anciennes sont supprimées)
 # Ce qui ne sert pas à revenir en arrière et pèse lourd : historique, anciennes sauvegardes, sons, journaux
 HORS_SAUVEGARDE = ("home-assistant_v2.db*", "backups", "tts", "deps", "*.log*")
 
@@ -84,6 +92,9 @@ def a_jour(cible):
 
 
 def sauvegarder(dossier):
+    """Une sauvegarde par lancement, avant la première modification."""
+    if getattr(sauvegarder, "faite", False):
+        return
     libre = shutil.disk_usage(Path.home()).free // 2**20
     if libre < 600:
         raise Arret(f"Plus assez de place sur la carte ({libre} Mo libres) pour faire la sauvegarde : rien n'a été modifié.")
@@ -95,6 +106,9 @@ def sauvegarder(dossier):
     if r.returncode > 1 or not fichier.exists():   # 1 = un fichier a changé pendant la copie, sans gravité
         raise Arret("La sauvegarde a échoué : rien n'a été modifié.")
     print(f"  ✓ {fichier} ({fichier.stat().st_size // 2**20} Mo)")
+    sauvegarder.faite = True
+    for ancienne in sorted(SAUVEGARDES.glob("ha-*.tgz"))[:-GARDEES]:
+        racine("rm", "-f", str(ancienne))
 
 
 def en_marche(ha):
@@ -119,6 +133,7 @@ def redemarrer(ha):
         if time.monotonic() > fin:
             raise Arret("Home Assistant n'a pas redémarré en 20 minutes. Sur le Pi : docker restart homeassistant")
         time.sleep(5)
+    ha.ws = None   # l'ancienne liaison est morte avec le redémarrage : la prochaine commande en rouvre une
     print("  ✓ Home Assistant est reparti")
 
 
@@ -141,16 +156,15 @@ def retirer(ha, cible):
     return attendre_sapin(ha, lambda modes: "rgb" not in modes)
 
 
-def installer(ha):
+def installer(ha, dossier):
     v = version(ha)
     etat, modes, effets = sapin(ha)
     if etat is None:
         raise Arret(f"Home Assistant ne connaît pas {ENTITE}.")
-    cible = dossier_ha() / "custom_components" / DOMAINE
+    cible = dossier / "custom_components" / DOMAINE
     present = en_place(cible)
     if "rgb" in modes and (not present or a_jour(cible)):
-        print("✓ Rien à faire : Home Assistant règle déjà la couleur, le blanc, la luminosité et "
-              f"{len(effets)} effets du sapin.")
+        print(f"✓ Home Assistant règle la couleur, le blanc, la luminosité et {len(effets)} effets du sapin.")
         if present and v >= (2026, 11):
             print("  Cette version de Home Assistant connaît le sapin toute seule : le dossier ajouté ne sert plus,\n"
                   "  vous pouvez l'enlever avec :  python3 sapin_setup.py --retirer")
@@ -180,6 +194,35 @@ def installer(ha):
                    f"Le sapin ne répond pas encore ({etat}) : vérifiez qu'il est branché, puis  python3 sapin_setup.py --etat"))
 
 
+def carte(ha, dossier):
+    """Copie la carte animée dans Home Assistant et la déclare dans les ressources du tableau de bord."""
+    cible = dossier / "www" / CARTE.name
+    adresse = f"/local/{CARTE.name}"
+    voulue = f"{adresse}?v={hashlib.sha1(CARTE.read_bytes()).hexdigest()[:8]}"   # nouvelle adresse = la tablette recharge
+    declaree = next((r for r in ha.cmd("lovelace/resources") if r["url"].split("?")[0] == adresse), None)
+    try:
+        copiee = cible.read_bytes() == CARTE.read_bytes()
+    except OSError:
+        copiee = False
+    if copiee and declaree and declaree["url"] == voulue:
+        print("✓ La carte « Sapin de Noël » est installée et à jour.")
+        return
+    sauvegarder(dossier)
+    nouveau_www = not cible.parent.is_dir()
+    if racine("mkdir", "-p", str(cible.parent)).returncode or racine("cp", str(CARTE), str(cible)).returncode:
+        raise Arret("La copie de la carte a échoué.")
+    if nouveau_www:   # Home Assistant ne sert le dossier www que s'il existait à son démarrage
+        redemarrer(ha)
+    if declaree:
+        ha.cmd("lovelace/resources/update", resource_id=declaree["id"], res_type="module", url=voulue)
+    else:
+        ha.cmd("lovelace/resources/create", res_type="module", url=voulue)
+    print("✓ Carte « Sapin de Noël » " + ("mise à jour : fermez puis rouvrez l'application sur la tablette."
+                                           if declaree else "installée."))
+    if not declaree:
+        print("  Pour l'afficher : tableau de bord > crayon > « + » de la colonne voulue > Par carte > chercher « Sapin ».")
+
+
 def main():
     try:
         load_env()
@@ -187,9 +230,12 @@ def main():
             ha = HA(fermeture)
             if "--etat" in sys.argv:
                 etat, modes, effets = sapin(ha)
+                dossier = dossier_ha()
+                declaree = any(r["url"].startswith(f"/local/{CARTE.name}") for r in ha.cmd("lovelace/resources"))
                 print(f"Home Assistant {'.'.join(map(str, version(ha)))} | sapin : {etat} | réglages : "
                       f"{', '.join(modes) or 'aucun'} | {len(effets)} effets | dossier ajouté : "
-                      f"{'oui' if en_place(dossier_ha() / 'custom_components' / DOMAINE) else 'non'}")
+                      f"{'oui' if en_place(dossier / 'custom_components' / DOMAINE) else 'non'} | carte : "
+                      f"{'installée' if declaree and (dossier / 'www' / CARTE.name).exists() else 'non installée'}")
             elif "--retirer" in sys.argv:
                 cible = dossier_ha() / "custom_components" / DOMAINE
                 if not en_place(cible):
@@ -198,8 +244,10 @@ def main():
                 reussi, etat, modes, _ = retirer(ha, cible)
                 print(f"{'✓' if reussi else '!'} Dossier retiré. Sapin : {etat}, réglages : {', '.join(modes) or 'aucun'}.")
             else:
-                installer(ha)
-    except (Arret, requests.RequestException, OSError) as e:
+                dossier = dossier_ha()
+                installer(ha, dossier)
+                carte(ha, dossier)
+    except (Arret, requests.RequestException, WebSocketException, OSError) as e:
         sys.exit(f"✗ {e}")
 
 

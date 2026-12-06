@@ -96,7 +96,7 @@ const AMBIANCES = [
   {
     id: 'arc_en_ciel', nom: 'Arc-en-ciel', detail: 'Arc-en-ciel animé', palette: 'arc_en_ciel',
     reel: { type: 'scene', scene: 'rainbow' },
-    phrase: 'Le vrai sapin joue sa propre scène « rainbow » ; son dessin peut différer de l’écran.',
+    phrase: 'Le vrai sapin joue sa propre scène « Arc-en-ciel » ; son dessin peut différer de l’écran.',
     animer(led, t, palette, out) {            // bandes de couleur qui descendent en spirale
       degrade(palette, led.pos * 0.85 + led.tour * 0.4 - t * 0.11, out);
       teinter(out, out, 0.84 + 0.16 * Math.sin(t * 2.3 + led.g1 * TOUR));
@@ -204,14 +204,22 @@ const AMBIANCES = [
   },
 ];
 
+// Noms affichés des scènes du fabricant (Govee H6840) ; une scène inconnue garde son nom d'origine.
+const NOMS_SCENES = {
+  rainbow: 'Arc-en-ciel', meteor: 'Météore', star: 'Étoile', bubble: 'Bulles', valentines_day: 'Saint-Valentin', stack: 'Empilement',
+  lottery_machine: 'Loterie', countdown: 'Compte à rebours', ring_toss: 'Lancer d’anneaux', dodging: 'Esquive', poker: 'Poker',
+  aircraft_battle: 'Bataille d’avions',
+};
+const nomScene = (scene) => NOMS_SCENES[normaliser(scene)] || String(scene).replace(/_/g, ' ');
+
 // Scène du fabricant sans équivalent dans la table : le vrai sapin la joue, l'écran ne prétend pas l'imiter.
 function ambianceDeScene(scene) {
   return {
-    id: 'scene:' + scene, nom: 'Scène « ' + scene.replace(/_/g, ' ') + ' »', detail: 'Scène intégrée au sapin', palette: 'blanc_froid',
+    id: 'scene:' + scene, nom: 'Scène « ' + nomScene(scene) + ' »', detail: 'Scène intégrée au sapin', palette: 'blanc_froid',
     reel: { type: 'scene', scene },
-    phrase: 'Le vrai sapin joue sa scène « ' + scene + ' ». L’écran ne l’imite pas : simple scintillement.',
+    phrase: 'Le vrai sapin joue sa scène « ' + nomScene(scene) + ' ». L’écran ne l’imite pas : simple scintillement.',
     animer(led, t, palette, out) {
-      teinter(out, palette[1], 0.22 + 0.14 * Math.sin(t * 0.8 + led.g1 * TOUR));
+      teinter(out, palette[1], 0.42 + 0.24 * Math.sin(t * 0.8 + led.g1 * TOUR));
     },
   };
 }
@@ -273,10 +281,10 @@ function resoudreReel(ambiance, palette, cap, surcharge) {
     const scene = cap.effets.find((e) => normaliser(e) === normaliser(reel.scene));
     if (!scene) {
       return { type: 'ecran', court: 'écran seulement',
-        phrase: 'À l’écran seulement : ce sapin ne propose pas de scène « ' + reel.scene + ' » à Home Assistant.' };
+        phrase: 'À l’écran seulement : ce sapin ne propose pas de scène « ' + nomScene(reel.scene) + ' » à Home Assistant.' };
     }
-    return { type: 'scene', scene, donnees: { effect: scene }, court: 'scène ' + scene,
-      phrase: surcharge ? 'Le vrai sapin joue sa propre scène « ' + scene + ' » ; son dessin peut différer de l’écran.' : ambiance.phrase };
+    return { type: 'scene', scene, donnees: { effect: scene }, court: 'scène ' + nomScene(scene),
+      phrase: surcharge ? 'Le vrai sapin joue sa propre scène « ' + nomScene(scene) + ' » ; son dessin peut différer de l’écran.' : ambiance.phrase };
   }
   if (reel.type === 'couleur') {
     const nom = reel.nom || (reel.rgb ? 'ton' : palette.unie);
@@ -301,10 +309,10 @@ function ecartAvecLeReel(reel, entite) {
   const a = entite.attributes, effet = effetEnCours(entite);
   if (reel.type === 'scene') {
     if (effet === reel.scene) return null;
-    return effet ? 'scène « ' + effet + ' »' : 'plus de scène « ' + reel.scene + ' » en cours';
+    return effet ? 'scène « ' + nomScene(effet) + ' »' : 'plus de scène « ' + nomScene(reel.scene) + ' » en cours';
   }
   if (reel.type !== 'couleur' && reel.type !== 'blanc') return null;
-  if (effet) return 'scène « ' + effet + ' »';
+  if (effet) return 'scène « ' + nomScene(effet) + ' »';
   if (reel.type === 'blanc') {
     return a.color_mode === 'color_temp' && Math.abs((a.color_temp_kelvin || 0) - reel.kelvin) < 400 ? null : 'une autre couleur';
   }
@@ -568,6 +576,7 @@ const STYLE = `
   .d-tete .titre { font-size: 18px; line-height: 24px; }
   .d-sapin { grid-area: sapin; display: flex; flex-direction: column; align-items: center; gap: 10px; min-height: 0; padding: 16px 16px 14px;
     background: radial-gradient(ellipse 80% 50% at 50% 78%, var(--sapin-voile), transparent); }
+  .d-sapin .cote-sapin { flex: 1; width: 100%; cursor: default; }
   .d-sapin .etat { font-size: 14px; }
   .d-verite { width: 100%; padding: 10px 12px; border-radius: var(--sapin-rayon); background: var(--sapin-voile); font-size: 13px; line-height: 18px; }
   .d-verite .verite { border: 0; padding: 0; min-height: 0; font-size: 13px; line-height: 18px; color: var(--primary-text-color); --mdc-icon-size: 18px; }
@@ -629,6 +638,7 @@ const STYLE = `
 
 /* -------------------------------------------------------------------------------------------- 7. La carte */
 
+const AIDE_PAR_DEFAUT = 'input_select.sapin_ambiance';   // helper suivi d'office s'il existe (commandes vocales)
 const REGLAGES_DEFAUT = { ambiance: 'arc_en_ciel', palette: 'auto', vitesse: 1, luminosite: 0.8, auto: false, autoMinutes: 5 };
 const DUREE_FONDU = 700;      // ms, fondu enchaîné entre deux ambiances
 const IMAGES_DETAIL = 30;     // images par seconde au plus dans la vue détaillée (la carte : clé « fps », 24 par défaut)
@@ -699,6 +709,7 @@ class SapinNoelCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._config) return;
+    if (!this._config.mood_entity && hass.states[AIDE_PAR_DEFAUT]) this._config = { ...this._config, mood_entity: AIDE_PAR_DEFAUT };
     const entite = hass.states[this._config.entity];
     const aide = this._config.mood_entity ? hass.states[this._config.mood_entity] : undefined;
     if (entite === this._entite && aide === this._aide && this._dejaLu) return;   // rien de neuf pour cette carte
@@ -917,7 +928,7 @@ class SapinNoelCard extends HTMLElement {
     const pour = (selecteur, action) => racine.querySelectorAll(selecteur).forEach(action);
     const appareil = this._hass && this._hass.entities && this._hass.devices
       && this._hass.devices[(this._hass.entities[this._config.entity] || {}).device_id];
-    const modele = appareil && [appareil.manufacturer, appareil.model].filter(Boolean).join(' ');
+    const modele = appareil && [appareil.manufacturer, appareil.model || appareil.model_id].filter(Boolean).join(' ');
     const sousTitre = this._config.subtitle || modele || (this._entite && this._entite.attributes.friendly_name) || this._config.entity;
     pour('.titre', (e) => { e.textContent = this._config.name || 'Sapin de Noël'; });
     pour('.sous-titre', (e) => { e.textContent = sousTitre; });
@@ -969,7 +980,7 @@ class SapinNoelCard extends HTMLElement {
       ${nuancier((PALETTES[r.palette] || PALETTES[a.palette]).couleurs)}<b>${a.nom}</b><small>${a.detail}</small>
       <small class="reel-court">Vrai sapin : ${echapper(this._reel(a).court)}</small></button>`).join('');
     role('bloc-scenes').hidden = !cap.effets.length;
-    role('scenes').innerHTML = cap.effets.map((s) => `<button class="puce" data-ambiance="scene:${echapper(s)}" aria-pressed="${r.ambiance === 'scene:' + s || this._reel().scene === s}">${echapper(s.replace(/_/g, ' '))}</button>`).join('');
+    role('scenes').innerHTML = cap.effets.map((s) => `<button class="puce" data-ambiance="scene:${echapper(s)}" aria-pressed="${r.ambiance === 'scene:' + s || this._reel().scene === s}">${echapper(nomScene(s))}</button>`).join('');
 
     const vitesse = detail.querySelector('[data-reglage="vitesse"]');
     vitesse.value = Math.round(r.vitesse * 100);
