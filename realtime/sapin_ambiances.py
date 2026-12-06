@@ -22,7 +22,7 @@ ACTUELLE, SCENE_GOVEE = "Couleur actuelle", "Scène Govee"   # états du choix d
 AMBIANCES = [
     ("Arc-en-ciel", "Rainbow", {"rgb_color": [255, 45, 45]}, "rouge uni"),
     ("Balle rebondissante", None, {"rgb_color": [70, 140, 255]}, "bleu uni"),
-    ("Noël traditionnel", "Classic Christmas", {"rgb_color": [30, 200, 70]}, "vert uni"),
+    ("Noël traditionnel", "Christmas", {"rgb_color": [30, 200, 70]}, "vert uni"),   # « Classic Christmas » n'a rien fait sur le vrai sapin
     ("Aurore boréale", "Aurora", {"rgb_color": [40, 225, 140]}, "vert émeraude uni"),
     ("Cascade", "Meteor Fall", {"rgb_color": [70, 160, 255]}, "bleu glacier uni"),
     ("Vague tournante", "Wave", {"rgb_color": [255, 70, 160]}, "rose uni"),
@@ -228,10 +228,15 @@ script:
               - variables:
                   reponse: >-
                     {% set statut = retour.status if retour is defined else 0 %}
+                    {% set dit = (retour.content.msg | default(retour.content.message | default("", true), true))
+                    if retour is defined and retour.content is mapping else "" %}
                     {{ {"erreur": ("La clé Govee est refusée : relancer sapin_govee.py sur le Pi."
                     if statut in (401, 403) else
-                    "Le service en ligne de Govee n'a pas lancé la scène " ~ scene
-                    ~ " (Internet coupé, ou trop de demandes). Le sapin n'a pas changé.")} }}
+                    "Govee demande d'attendre (trop de demandes rapprochées) : réessayer dans une minute. Le sapin n'a pas changé."
+                    if statut == 429 else
+                    "Le service en ligne de Govee ne répond pas (Internet coupé ?). Le sapin n'a pas changé."
+                    if statut == 0 else
+                    "Govee a refusé la scène " ~ scene ~ " (réponse " ~ statut ~ " " ~ dit ~ "). Le sapin n'a pas changé.")} }}
               - stop: Govee n'a pas lancé la scène
                 response_variable: reponse
       - variables:
