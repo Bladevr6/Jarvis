@@ -2,8 +2,8 @@
 """Sapin Govee H6840 : ce que le service en ligne de Govee sait lancer sur le sapin (scènes, effets DIY, instantanés).
 
     cd ~/jarvis/realtime && python3 sapin_govee.py                    # lit la liste des scènes (ne change rien)
-    cd ~/jarvis/realtime && python3 sapin_govee.py --essai            # lance la scène « Snowfall » et montre la réponse de Govee
-    cd ~/jarvis/realtime && python3 sapin_govee.py --essai "Aurora"   # ou la scène nommée
+    cd ~/jarvis/realtime && python3 sapin_govee.py --essai            # essai guidé : couleur, luminosité, scènes, DIY
+    cd ~/jarvis/realtime && python3 sapin_govee.py --essai "Aurora"   # ou seulement la scène nommée (après la couleur)
 
 Les effets composés dans l'appli Govee (DIY) et ses scènes ne passent pas par le réseau de la maison : seul le
 service en ligne de Govee sait les lancer. Il demande une clé gratuite, à obtenir dans l'appli Govee Home
@@ -105,39 +105,56 @@ class Govee:
                 for o in c.get("parameters", {}).get("options", []) if "name" in o]
 
 
-def essai(govee, nom):
-    """Lance une scène directement par le service Govee, sans passer par Home Assistant, et montre ses réponses brutes :
-    pour savoir, quand le sapin ne change pas, si c'est Govee qui refuse ou le sapin qui n'obéit pas."""
+def essai(govee, noms):
+    """Essai guidé, directement par le service Govee et sans Home Assistant : Govee répond « réussi » même quand le
+    sapin n'obéit pas, seuls les yeux peuvent trancher. Envoie une couleur, une luminosité, quelques scènes, les
+    effets DIY et les instantanés enregistrés, demande à chaque fois si le sapin a changé, et résume."""
     if not LISTE.exists():
         raise Arret("Pas encore de liste : lancez d'abord  python3 sapin_govee.py")
     liste = json.loads(LISTE.read_text())
     scenes = sapin_ambiances.scenes_du_sapin(liste)
-    if nom not in scenes:
-        raise Arret(f"Scène inconnue : {nom}. Exemples : {', '.join(list(scenes)[:8])}…")
     sapin = {"sku": liste["sku"], "device": liste["device"]}
+    resume = []
 
-    def demander(titre, chemin, charge):
-        r = requests.post(govee.base + chemin, headers=govee.entetes, timeout=30,
-                          json={"requestId": str(uuid.uuid4()), "payload": {**sapin, **charge}})
-        print(f"\n{titre} -> réponse {r.status_code}")
-        print("  " + r.text.replace(liste["device"], "…")[:700])
-        return r
-
-    def etat(titre):
-        r = demander(titre, "/router/api/v1/device/state", {})
+    def envoyer(capacite):
+        r = requests.post(govee.base + "/router/api/v1/device/control", headers=govee.entetes, timeout=30,
+                          json={"requestId": str(uuid.uuid4()), "payload": {**sapin, "capability": capacite}})
         try:
-            vus = {c.get("instance"): c.get("state", {}).get("value") for c in r.json()["payload"]["capabilities"]}
-            print("  en clair : " + ", ".join(f"{k} = {v!r}" for k, v in vus.items()))
-        except (ValueError, KeyError, TypeError, AttributeError):
-            pass
+            dit = r.json().get("capability", {}).get("state", {}).get("status") or r.json().get("msg") or r.json().get("message")
+        except ValueError:
+            dit = r.text[:80]
+        return f"{r.status_code} {dit}"
 
-    etat("État du sapin vu par Govee, avant")
-    scene = scenes[nom]
-    demander(f"Scène « {nom} » demandée", "/router/api/v1/device/control", {"capability": {
-        "type": "devices.capabilities.dynamic_scene", "instance": scene["instance"], "value": scene["valeur"]}})
-    time.sleep(4)
-    etat("État du sapin vu par Govee, quatre secondes après")
-    print("\nRegardez le sapin : a-t-il changé ? Copiez tout ce qui précède avec votre réponse.")
+    def etape(titre, capacite):
+        reponse = envoyer(capacite)
+        time.sleep(3)
+        while True:
+            vu = input(f"{titre} (Govee répond : {reponse}). Le sapin a-t-il changé ? (o/n) : ").strip().lower()[:1]
+            if vu in ("o", "y", "n"):
+                break
+        resume.append(f"{titre} -> Govee : {reponse} | sapin changé : {'oui' if vu != 'n' else 'NON'}")
+
+    try:
+        print("Essai par le service en ligne de Govee. Regardez le sapin et répondez o (oui) ou n (non) à chaque étape.\n")
+        envoyer({"type": "devices.capabilities.on_off", "instance": "powerSwitch", "value": 1})   # allumé, sans question
+        etape("1. Couleur rouge", {"type": "devices.capabilities.color_setting", "instance": "colorRgb", "value": 0xFF0000})
+        etape("2. Luminosité à 20 %", {"type": "devices.capabilities.range", "instance": "brightness", "value": 20})
+        envoyer({"type": "devices.capabilities.range", "instance": "brightness", "value": 100})
+        a_essayer = noms or [n for n in ("Snowfall", "Rainbow", "Christmas", "Aurora") if n in scenes]
+        a_essayer += [n for n in scenes if n.endswith(" (DIY)") and n not in a_essayer]
+        for n, nom in enumerate(a_essayer, 3):
+            if nom not in scenes:
+                resume.append(f"Scène inconnue : {nom}")
+                continue
+            scene = scenes[nom]
+            etape(f"{n}. Scène « {nom} »", {"type": "devices.capabilities.dynamic_scene", "instance": scene["instance"],
+                                            "value": scene["valeur"]})
+        for instantane in liste.get("instantanes", []):
+            etape(f"Instantané « {instantane['name']} »", {"type": "devices.capabilities.dynamic_scene", "instance": "snapshot",
+                                                          "value": instantane["value"]})
+    except (KeyboardInterrupt, EOFError):
+        resume.append("Essai interrompu")
+    print("\n===== RÉSUMÉ À COPIER =====\n" + "\n".join(resume) + "\n===========================")
 
 
 def montrer(titre, choix):
@@ -151,8 +168,7 @@ def main():
         load_env()
         govee = Govee(cle())
         if "--essai" in sys.argv:
-            reste = [a for a in sys.argv[1:] if a != "--essai"]
-            essai(govee, reste[0] if reste else "Snowfall")
+            essai(govee, [a for a in sys.argv[1:] if a != "--essai"])
             return
         appareils = govee.appel("GET", "/router/api/v1/user/devices").get("data", [])
         sapins = [a for a in appareils if a.get("sku") == MODELE]
