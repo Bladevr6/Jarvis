@@ -66,6 +66,9 @@ Pour afficher le fichier sur le Pi afin de le copier : `cat ~/jarvis/dashboard/j
   doit être celle affichée par `tailscale serve status` sur le Pi (voir « Jarvis sur la tablette » dans le README
   principal). Un `git pull` ne met pas à jour le tableau de bord : il faut recoller `jarvis.yaml` dans l'éditeur
   de configuration brute.
+- Les boutons ajoutés par `eclairage_nuit.py … --carte` (une prise ou une lumière réglée du coucher au lever du
+  soleil) ne sont pas dans `jarvis.yaml` : après l'avoir recollé, relancer la même commande pour les remettre
+  à leur place (sans risque : rien n'est ajouté deux fois).
 
 ## 5. Carte du sapin extérieur
 
