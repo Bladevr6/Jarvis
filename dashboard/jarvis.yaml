@@ -264,11 +264,11 @@ views:
             icon: mdi:microphone-message
             tap_action:
               action: url
-              url_path: https://jarvis.taila6b57b.ts.net/
+              url_path: https://ADRESSE-DE-JARVIS.ts.net/
             button_action:
               tap_action:
                 action: url
-                url_path: https://jarvis.taila6b57b.ts.net/
+                url_path: https://ADRESSE-DE-JARVIS.ts.net/
             styles: |
               .bubble-button-card-container {
                 background: linear-gradient(90deg, rgba(56,189,248,0.35), rgba(79,124,255,0.35)) !important;
