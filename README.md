@@ -10,8 +10,9 @@ Assistant vocal maison : « Hey Jarvis » → OpenAI Realtime → haut-parleur d
 - `realtime/assist_setup.py` : « Hey Jarvis » sans les mains, par l'application Home Assistant de la tablette (voir plus bas)
 - `realtime/eclairage_nuit.py` : allume une prise ou une lumière du coucher au lever du soleil (crée l'automatisation dans Home Assistant ;
   l'appareil se désigne par son nom, par exemple `python3 eclairage_nuit.py guirlande exterieur` ; `--carte` ajoute son bouton au tableau de bord)
-- `realtime/ha_maj.py` : état des lieux avant une mise à jour de Home Assistant (version, réglages du conteneur, place libre,
-  composants ajoutés) ; lecture seule
+- `realtime/ha_maj.py` : mise à jour de Home Assistant en conteneur. Sans option : état des lieux (lecture seule). `--maj` : range
+  l'ancienne version et le dossier dans `~/sauvegardes-ha`, installe la nouvelle, revient seule à l'ancienne en cas d'échec.
+  `--suivi` : réaffiche le déroulement. `--retour` : revient à la version d'avant
 - `realtime/agenda_etat.py` : dit quels agendas Home Assistant connaît, lesquels la carte du tableau de bord demande, et s'il arrive à lire leurs rendez-vous (lecture seule)
 - `realtime/sapin_essai.py` : essai du sapin Govee H6840 en direct (couleur, luminosité, ses 12 effets) pour savoir ce qu'il sait vraiment faire ; ne modifie rien dans Home Assistant
 - `realtime/sapin_setup.py` : donne à Home Assistant la couleur, le blanc réglable, la luminosité et les 12 effets du sapin Govee H6840 (sauvegarde, ajout du dossier `sapin/custom_components/govee_light_local`, redémarrage, contrôle ; `--retirer` pour revenir en arrière), puis installe la carte « Sapin de Noël »
