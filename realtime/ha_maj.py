@@ -30,6 +30,7 @@ CIBLE = os.environ.get("HA_MAJ_CIBLE", "2026.12.2")   # première version qui co
 MARGE_MO = 500             # place à garder libre une fois la nouvelle image en place
 MEROSS_MINI = (6, 0, 3)    # Meross LAN plus ancien ne fonctionne pas avec Home Assistant 2026.12
 NOTRE_DOSSIER = "govee_light_local"   # notre ajout pour le sapin Govee : inutile à partir de Home Assistant 2026.11
+MARQUE_DOSSIER = "Sapin Govee H6840"   # première ligne de son __init__.py : on ne retire que ce dossier-là
 # Premier démarrage après mise à jour (migrations, réinstallation des composants) : au-delà, retour à l'ancienne version
 ATTENTE_DEMARRAGE = int(os.environ.get("HA_MAJ_ATTENTE", 45 * 60))
 SAUVEGARDES = Path.home() / "sauvegardes-ha"
@@ -284,10 +285,14 @@ def place(fiche, dossier):
 
 def manque_de_place(libre, taille_image, taille_dossier):
     """None si la mise à jour par échange tient sur la carte, sinon ce qui manque (texte)."""
-    rangement = taille_image // 4 + taille_dossier + 300 * 2**20     # ancienne image compacte + copie du dossier
+    # Avec le stockage d'images « containerd » (Docker 29), l'image rangée garde ses couches compressées : un quart
+    # de sa taille affichée au plus. Avec l'ancien stockage, elle est rangée en entier.
+    compacte = "containerd" in (lancer("docker", "info", "-f", "{{.DriverStatus}}") or "")
+    rangee = taille_image // 4 if compacte else taille_image
+    rangement = rangee + taille_dossier + 300 * 2**20     # ancienne image rangée + copie du dossier
     if libre < rangement:
         return f"il faut {mo(rangement)} libres pour ranger l'ancienne version, il y en a {mo(libre)}"
-    apres = libre - taille_image // 4 - taille_dossier + taille_image   # une fois l'ancienne image retirée
+    apres = libre - rangee - taille_dossier + taille_image   # une fois l'ancienne image retirée
     nouvelle = int(taille_image * 1.15) + MARGE_MO * 2**20
     if apres < nouvelle:
         return f"la nouvelle version demande environ {mo(nouvelle)}, il n'y en aurait que {mo(apres)}"
@@ -486,7 +491,9 @@ def preparer():
     reglages = reglages_de(fiche, image)
     return {"conteneur": nom, "ancienne": ancienne.strip(), "cible": CIBLE, "image_ancienne": reference,
             "image_nouvelle": nouvelle, "image": image, "reglages": reglages, "dossier": str(dossier),
-            "a_notre_dossier": NOTRE_DOSSIER in ajoutes, "composants": ajoutes, "avant": avant, "etapes": [],
+            "a_notre_dossier": NOTRE_DOSSIER in ajoutes and docker(
+                "exec", nom, "grep", "-q", MARQUE_DOSSIER, f"/config/custom_components/{NOTRE_DOSSIER}/__init__.py")[0],
+            "composants": ajoutes, "avant": avant, "etapes": [],
             "fichier_image": str(SAUVEGARDES / f"maj-image-{ancienne.strip()}.tar"),
             "fichier_dossier": str(SAUVEGARDES / f"maj-dossier-{ancienne.strip()}.tar"), "debut": time.time()}
 
@@ -548,6 +555,37 @@ def remettre(journal, dossier_aussi):
     dire(f"✓ Home Assistant {ancienne} est de nouveau en service, comme avant.")
 
 
+def etat_reel(journal):
+    """Ce qui existe vraiment : (le conteneur existe, il tourne, c'est celui de l'ancienne version)."""
+    reussi, sortie = docker("inspect", "-f", "{{.State.Running}}|{{.Image}}", journal["conteneur"])
+    if not reussi or "|" not in sortie:
+        return False, False, False
+    tourne, _, identifiant = sortie.partition("|")
+    return True, tourne.strip() == "true", identifiant.strip() == journal["image"]["id"]
+
+
+def revenir_selon_etapes(journal):
+    """Revient à l'ancienne version en ne défaisant que ce qui a été fait. Ce qui existe vraiment fait foi (une
+    coupure a pu tomber entre une action et sa note) ; les étapes notées disent si le dossier a servi à la nouvelle."""
+    nom, ancienne, dossier, faites = journal["conteneur"], journal["ancienne"], Path(journal["dossier"]), journal["etapes"]
+    existe, tourne, ancien = etat_reel(journal)
+    if existe and ancien and tourne:
+        dire(f"  Home Assistant {ancienne} n'avait pas été arrêté : rien n'a changé.")
+    elif existe and ancien:
+        # L'ancien conteneur est encore là, son dossier n'a pas servi à la nouvelle version : il suffit de le relancer
+        if journal["a_notre_dossier"] and "dossier_retire" in faites:
+            dans_image(journal["image_ancienne"], [(str(dossier), "/config"), (str(SAUVEGARDES), "/sauv:ro")], "tar", "-C",
+                       "/config", "-xpf", f"/sauv/{Path(journal['fichier_dossier']).name}", f"./custom_components/{NOTRE_DOSSIER}")
+        docker("start", nom)
+        reussi, raison = attendre(ancienne, 30 * 60, nom)
+        if not reussi:
+            raise Arret(f"l'ancienne version a été relancée mais ne répond pas : {raison}")
+        dire(f"✓ Home Assistant {ancienne} a été relancé tel quel.")
+    else:
+        # Le dossier n'est remis d'après la copie que si la nouvelle version a pu l'ouvrir
+        remettre(journal, dossier_aussi="nouvelle_lancee" in faites)
+
+
 def comparer(avant, apres):
     """Ce qui allait avant et ne va plus après : intégrations non chargées, appareils qui ne répondent plus."""
     lignes = []
@@ -558,7 +596,8 @@ def comparer(avant, apres):
                 and avant["integrations"][e][0] != "hacs"]
     lignes += [f"  intégration disparue : {avant['integrations'][e][0]}" for e in disparus]
     muets = sorted(e for e, etat in avant["entites"].items() if etat not in ("unavailable", "unknown")
-                   and apres["entites"].get(e, "absent") in ("unavailable", "absent"))
+                   and apres["entites"].get(e, "absent") in ("unavailable", "absent")
+                   and e != "update.hacs_update")   # HACS est remplacé par le « Marketplace » intégré
     if muets:
         lignes.append(f"  {len(muets)} appareil(s) ou valeur(s) ne répondent plus : " + ", ".join(muets[:25])
                       + (" …" if len(muets) > 25 else ""))
@@ -580,6 +619,7 @@ def mettre_a_jour(journal):
         dire(f"     ✓ {journal['fichier_image']} ({mo(os.path.getsize(journal['fichier_image']))})")
 
         dire("2/6  Arrêt de Home Assistant et copie complète de son dossier…")
+        etape(journal, "arret_demande")
         docker("stop", "-t", "120", nom)
         etape(journal, "arrete")
         copie = Path(journal["fichier_dossier"]).name
@@ -592,8 +632,8 @@ def mettre_a_jour(journal):
              f"{sortie.split()[-1]} fichiers)")
         if journal["a_notre_dossier"]:
             # Notre ajout pour le sapin remplace l'intégration Govee de Home Assistant : la nouvelle version connaît le sapin
-            dans_image(vieille, [(str(dossier), "/config")], "rm", "-rf", f"/config/custom_components/{NOTRE_DOSSIER}")
             etape(journal, "dossier_retire")
+            dans_image(vieille, [(str(dossier), "/config")], "rm", "-rf", f"/config/custom_components/{NOTRE_DOSSIER}")
 
         dire("3/6  L'ancienne version laisse la place…")
         docker("rm", nom)
@@ -603,22 +643,22 @@ def mettre_a_jour(journal):
         etape(journal, "ancienne_retiree")
 
         dire(f"4/6  Téléchargement de Home Assistant {journal['cible']} (le plus long : 10 à 25 minutes)…")
-        for essai in range(1, 4):
+        for essai in range(1, 6):
             reussi, sortie = docker("pull", "-q", nouvelle, duree=3 * 3600)
             if reussi:
                 break
-            dire(f"     téléchargement interrompu (essai {essai}/3) : {sortie[-160:]}")
-            docker("image", "prune", "-f")
-            time.sleep(30)
+            dire(f"     téléchargement interrompu (essai {essai}/5) : {sortie[-160:]}")
+            if essai < 5:
+                time.sleep(int(os.environ.get("HA_MAJ_PAUSE", 30)) * essai)
         else:
-            raise Arret("le téléchargement a échoué trois fois")
+            raise Arret("le téléchargement a échoué cinq fois")
         etape(journal, "nouvelle_telechargee")
 
         dire("5/6  Démarrage de la nouvelle version (migrations, réinstallation des composants : 5 à 20 minutes)…")
+        etape(journal, "nouvelle_lancee")   # à partir d'ici, le dossier a pu être ouvert par la nouvelle version
         reussi, sortie = docker(*commande_run(nom, journal["reglages"], nouvelle))
         if not reussi:
             raise Arret(f"le nouveau conteneur n'a pas pu être créé ({sortie[-200:]})")
-        etape(journal, "nouvelle_lancee")
         if reglages_de(fiche_de(nom), image_de(nouvelle)) != journal["reglages"]:
             raise Arret("le nouveau conteneur n'a pas repris tous les réglages de l'ancien")
         reussi, raison = attendre(journal["cible"], ATTENTE_DEMARRAGE, nom)
@@ -627,17 +667,7 @@ def mettre_a_jour(journal):
     except Exception as panne:   # quelle que soit la panne : on revient à l'ancienne version
         dire(f"✗ Mise à jour abandonnée : {panne}")
         try:
-            if "arrete" not in journal["etapes"]:
-                dire("  Home Assistant n'avait pas encore été arrêté : rien n'a changé.")
-            elif "conteneur_retire" not in journal["etapes"]:
-                if journal["a_notre_dossier"] and "dossier_retire" in journal["etapes"]:
-                    dans_image(vieille, [(str(dossier), "/config"), (str(SAUVEGARDES), "/sauv:ro")], "tar", "-C", "/config",
-                               "-xpf", f"/sauv/{Path(journal['fichier_dossier']).name}", f"./custom_components/{NOTRE_DOSSIER}")
-                docker("start", nom)
-                reussi, raison = attendre(ancienne, 30 * 60, nom)
-                dire(f"✓ Home Assistant {ancienne} a été relancé tel quel." if reussi else f"✗ Relance : {raison}")
-            else:
-                remettre(journal, dossier_aussi="nouvelle_lancee" in journal["etapes"])
+            revenir_selon_etapes(journal)
             etape(journal, "revenu")
             dire(f"{FIN} la mise à jour n'a pas été faite, Home Assistant {ancienne} tourne comme avant. "
                  "Copiez ces lignes et envoyez-les. ===")
@@ -667,7 +697,7 @@ def revenir(journal):
     """Retour manuel à la version d'avant, détaché du terminal."""
     dire(f"Retour à Home Assistant {journal['ancienne']} (début {time.strftime('%H:%M')})")
     try:
-        remettre(journal, dossier_aussi=True)
+        revenir_selon_etapes(journal)
         etape(journal, "revenu")
         dire(f"{FIN} retour terminé, Home Assistant {journal['ancienne']} tourne comme avant la mise à jour. ===")
     except Exception as panne:
@@ -761,10 +791,15 @@ def main():
             journal = lire_journal()
             if en_cours(journal):
                 raise Arret("Une opération est déjà en cours. Pour la suivre :  python3 ha_maj.py --suivi")
-            if not journal or not os.path.exists(journal["fichier_image"]) or not os.path.exists(journal["fichier_dossier"]):
+            if not journal:
                 raise Arret(f"Rien à remettre : aucune mise à jour rangée dans {SAUVEGARDES}.")
-            if "arrete" not in journal["etapes"] or (journal["etapes"][-1] == "revenu"):
-                raise Arret(f"Home Assistant {journal['ancienne']} est déjà en place : rien à remettre.")
+            existe, tourne, ancien = etat_reel(journal)
+            if existe and ancien and tourne:
+                raise Arret(f"Home Assistant {journal['ancienne']} est déjà en service : rien à remettre.")
+            if not (existe and ancien) and not (os.path.exists(journal["fichier_image"])
+                                                and ("nouvelle_lancee" not in journal["etapes"]
+                                                     or os.path.exists(journal["fichier_dossier"]))):
+                raise Arret(f"Les copies de sécurité ne sont plus dans {SAUVEGARDES} : retour impossible par cette commande.")
             print(f"Retour à Home Assistant {journal['ancienne']}, tel qu'il était juste avant la mise à jour.\n"
                   "  Ce qui a été enregistré depuis (historique, réglages changés) sera mis de côté, pas effacé.\n"
                   "  Home Assistant sera arrêté 10 à 20 minutes.")

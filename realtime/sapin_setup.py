@@ -6,9 +6,10 @@
     cd ~/jarvis/realtime && python3 sapin_setup.py --essai     # essai guidé des ambiances sur le vrai sapin
     cd ~/jarvis/realtime && python3 sapin_setup.py --retirer   # retire les ambiances et le dossier ajouté à l'intégration Govee
 
-Home Assistant 2026.9 ne sait qu'allumer et éteindre ce modèle. Le script ajoute un petit dossier
-(sapin/custom_components/govee_light_local) qui apprend le H6840 à l'intégration officielle « Govee lights
-local » ; elle reste en place, avec la même entité et les mêmes automatisations. Rien d'autre n'est modifié.
+Avant sa version 2026.11, Home Assistant ne sait qu'allumer et éteindre ce modèle. Le script ajoute alors un
+petit dossier (sapin/custom_components/govee_light_local) qui apprend le H6840 à l'intégration officielle
+« Govee lights local » ; elle reste en place, avec la même entité et les mêmes automatisations. À partir de
+2026.11, Home Assistant connaît le sapin de lui-même : le script n'ajoute plus ce dossier.
 Avant d'y toucher, le dossier de Home Assistant est sauvegardé dans ~/sauvegardes-ha. Si le sapin ne répond
 plus correctement après l'installation, le script retire le dossier de lui-même.
 
@@ -182,8 +183,9 @@ def installer(ha, dossier):
     if "rgb" in modes and (not present or a_jour(cible)):
         print(f"✓ Home Assistant règle la couleur, le blanc, la luminosité et {len(effets)} effets du sapin.")
         if present and v >= (2026, 11):
-            print("  Cette version de Home Assistant connaît le sapin toute seule : le dossier ajouté ne sert plus,\n"
-                  "  vous pouvez l'enlever avec :  python3 sapin_setup.py --retirer")
+            # Surtout pas « --retirer » ici : il enlèverait aussi les ambiances
+            print("  Cette version de Home Assistant connaît le sapin toute seule : le dossier ajouté ne sert plus à rien\n"
+                  "  (il ne gêne pas non plus ; ha_maj.py le retire pendant une mise à jour).")
         return
     if v >= (2026, 11) and not present:
         raise Arret("Cette version de Home Assistant connaît déjà le H6840, et pourtant le sapin n'a pas la couleur :\n"
@@ -365,7 +367,7 @@ def main():
                 etat, modes, effets = sapin(ha)
                 dossier = dossier_ha()
                 declaree = any(r["url"].startswith(f"/local/{CARTE.name}") for r in ha.cmd("lovelace/resources"))
-                print(f"Home Assistant {'.'.join(map(str, version(ha)))} | sapin : {etat} | réglages : "
+                print(f"Home Assistant {ha.rest('GET', '/api/config')['version']} | sapin : {etat} | réglages : "
                       f"{', '.join(modes) or 'aucun'} | {len(effets)} effets | dossier ajouté : "
                       f"{'oui' if en_place(dossier / 'custom_components' / DOMAINE) else 'non'} | carte : "
                       f"{'installée' if declaree and (dossier / 'www' / CARTE.name).exists() else 'non installée'} | "
