@@ -564,23 +564,34 @@ def etat_reel(journal):
     return True, tourne.strip() == "true", identifiant.strip() == journal["image"]["id"]
 
 
+def arret_incertain(journal):
+    """Vrai si l'arrêt de l'ancienne version avait été demandé sans qu'on sache s'il a abouti."""
+    return "arret_demande" in journal["etapes"] and "arrete" not in journal["etapes"]
+
+
 def revenir_selon_etapes(journal):
     """Revient à l'ancienne version en ne défaisant que ce qui a été fait. Ce qui existe vraiment fait foi (une
     coupure a pu tomber entre une action et sa note) ; les étapes notées disent si le dossier a servi à la nouvelle."""
     nom, ancienne, dossier, faites = journal["conteneur"], journal["ancienne"], Path(journal["dossier"]), journal["etapes"]
     existe, tourne, ancien = etat_reel(journal)
-    if existe and ancien and tourne:
-        dire(f"  Home Assistant {ancienne} n'avait pas été arrêté : rien n'a changé.")
-    elif existe and ancien:
-        # L'ancien conteneur est encore là, son dossier n'a pas servi à la nouvelle version : il suffit de le relancer
-        if journal["a_notre_dossier"] and "dossier_retire" in faites:
-            dans_image(journal["image_ancienne"], [(str(dossier), "/config"), (str(SAUVEGARDES), "/sauv:ro")], "tar", "-C",
-                       "/config", "-xpf", f"/sauv/{Path(journal['fichier_dossier']).name}", f"./custom_components/{NOTRE_DOSSIER}")
-        docker("start", nom)
+    if existe and ancien:
+        # L'ancien conteneur est encore là, son dossier n'a pas servi à la nouvelle version : il suffit qu'il tourne
+        if tourne and arret_incertain(journal):
+            for _ in range(28):   # un arrêt demandé juste avant la coupure peut encore être en train de se faire
+                if not etat_reel(journal)[1]:
+                    break
+                time.sleep(5)
+            tourne = etat_reel(journal)[1]
+        if not tourne:
+            if journal["a_notre_dossier"] and "dossier_retire" in faites:
+                dans_image(journal["image_ancienne"], [(str(dossier), "/config"), (str(SAUVEGARDES), "/sauv:ro")], "tar",
+                           "-C", "/config", "-xpf", f"/sauv/{Path(journal['fichier_dossier']).name}",
+                           f"./custom_components/{NOTRE_DOSSIER}")
+            docker("start", nom)
         reussi, raison = attendre(ancienne, 30 * 60, nom)
         if not reussi:
-            raise Arret(f"l'ancienne version a été relancée mais ne répond pas : {raison}")
-        dire(f"✓ Home Assistant {ancienne} a été relancé tel quel.")
+            raise Arret(f"l'ancienne version ne répond pas : {raison}")
+        dire(f"✓ Home Assistant {ancienne} est en service" + (", il n'avait pas été arrêté." if tourne else ", relancé tel quel."))
     else:
         # Le dossier n'est remis d'après la copie que si la nouvelle version a pu l'ouvrir
         remettre(journal, dossier_aussi="nouvelle_lancee" in faites)
@@ -794,7 +805,7 @@ def main():
             if not journal:
                 raise Arret(f"Rien à remettre : aucune mise à jour rangée dans {SAUVEGARDES}.")
             existe, tourne, ancien = etat_reel(journal)
-            if existe and ancien and tourne:
+            if existe and ancien and tourne and not arret_incertain(journal) and (demander("/api/config") or {}).get("state") == "RUNNING":
                 raise Arret(f"Home Assistant {journal['ancienne']} est déjà en service : rien à remettre.")
             if not (existe and ancien) and not (os.path.exists(journal["fichier_image"])
                                                 and ("nouvelle_lancee" not in journal["etapes"]
