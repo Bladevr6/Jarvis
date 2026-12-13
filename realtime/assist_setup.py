@@ -4,8 +4,11 @@
 L'application Android de Home Assistant sait écouter « Hey Jarvis » toute seule ; encore faut-il que
 Home Assistant sache comprendre la parole, répondre et parler. Ce script le règle avec l'intégration
 officielle « OpenAI » et la clé du config.env (pas d'abonnement Home Assistant Cloud) :
-    cd ~/jarvis/realtime && python3 assist_setup.py          # règle tout ; sans risque à relancer
-    cd ~/jarvis/realtime && python3 assist_setup.py --etat   # montre l'état, ne change rien
+    cd ~/jarvis/realtime && python3 assist_setup.py                # règle tout ; sans risque à relancer
+    cd ~/jarvis/realtime && python3 assist_setup.py --etat         # montre l'état, ne change rien
+    cd ~/jarvis/realtime && python3 assist_setup.py --voix         # liste les voix possibles
+    cd ~/jarvis/realtime && python3 assist_setup.py --voix marin   # change la voix de Jarvis (effet immédiat)
+    cd ~/jarvis/realtime && python3 assist_setup.py --chrono       # où part le temps des dernières demandes (lecture seule)
 Il ne supprime rien. La porte de garage, le portail, les serrures et l'alarme sont retirés de ce que
 la voix peut piloter. Suite sur la tablette : « Hey Jarvis dans l'application Home Assistant » du README.
 """
@@ -14,6 +17,7 @@ import os
 import sys
 import time
 from contextlib import ExitStack
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -58,7 +62,17 @@ FIN_SIMPLE = ("Après une action, confirme en trois ou quatre mots (« C'est fai
 FIN_SUITE = ("Après une action ou une réponse, confirme en quelques mots puis termine toujours par « Autre chose ? » : "
              "cela permet d'enchaîner sans redire « Hey Jarvis ». Si l'on répond non, merci, ou rien de clair, "
              "réponds seulement « Bien. », sans question.")
-VOIX = "Voix d'un majordome distingué, calme et chaleureux, qui parle français d'un ton posé."
+VOIX = ("Voix d'un majordome chaleureux et naturel, qui parle français d'un débit fluide et vivant, "
+        "comme dans une conversation, sans lenteur.")
+# Indications approximatives, pour s'orienter : seule l'écoute permet de choisir
+VOIX_DECRITES = {
+    "marin": "féminine, naturelle", "cedar": "masculine, grave et chaleureuse", "alloy": "neutre",
+    "ash": "masculine, claire et assurée", "ballad": "masculine, douce", "coral": "féminine, chaleureuse et enjouée",
+    "echo": "masculine, posée", "fable": "conteuse, accent britannique", "nova": "féminine, vive",
+    "onyx": "masculine, très grave", "sage": "féminine, calme", "shimmer": "féminine, claire", "verse": "masculine, expressive",
+}
+PIPELINE = ("name", "language", "conversation_engine", "conversation_language", "stt_engine", "stt_language", "tts_engine",
+            "tts_language", "tts_voice", "wake_word_entity", "wake_word_id", "prefer_local_intents")
 ECOUTE = "Commandes vocales en français adressées à l'assistant de la maison, Jarvis."
 CLE_REFUSEE = {
     "invalid_auth": "OpenAI refuse la clé OPENAI_API_KEY du config.env.",
@@ -134,20 +148,32 @@ class HA:
 
 
 def formulaire(ha, base, ouverture, voulu, comparer=True):
-    """Ouvre un formulaire de réglage de Home Assistant et y met les valeurs voulues, sans toucher aux autres.
-    Renvoie None si elles y étaient déjà : le formulaire est alors refermé sans rien changer."""
+    """Ouvre un formulaire de réglage de Home Assistant et y met les valeurs voulues, sans toucher aux autres, page
+    après page (les réglages fins du modèle sont sur une seconde page). Une valeur que cette version de Home
+    Assistant ne propose pas est laissée de côté. Renvoie None si tout y était déjà : le formulaire est alors
+    refermé sans rien changer."""
     f = ha.rest("POST", base, ouverture)
     if f.get("type") != "form":
         raise Arret(f"Home Assistant n'a pas ouvert le réglage attendu ({f.get('reason') or f.get('type')}).")
     lien = f"{base}/{f['flow_id']}"
-    actuel = {c["name"]: c.get("description", {}).get("suggested_value", c.get("default")) for c in f["data_schema"]}
-    if comparer and all(actuel.get(k) == v for k, v in voulu.items()):
-        ha.rest("DELETE", lien)
-        return None
-    r = ha.rest("POST", lien, {**{k: v for k, v in actuel.items() if v is not None}, **voulu})
-    if r.get("type") == "form":   # refusé : on referme pour ne pas laisser un réglage en attente
-        ha.rest("DELETE", lien)
-    return r
+    change = not comparer
+    for _ in range(4):
+        actuel = {c["name"]: c.get("description", {}).get("suggested_value", c.get("default")) for c in f["data_schema"]}
+        ici = {k: v for k, v in voulu.items() if k in actuel}
+        change = change or any(actuel.get(k) != v for k, v in ici.items())
+        envoi = {**{k: v for k, v in actuel.items() if v is not None}, **ici}
+        if not change and envoi.get("recommended") is not False:   # rien à changer, et pas de seconde page à regarder
+            ha.rest("DELETE", lien)
+            return None
+        r = ha.rest("POST", lien, envoi)
+        if r.get("type") != "form":
+            return r
+        if r.get("errors") or r.get("step_id") == f.get("step_id"):   # refusé : on referme pour ne rien laisser en attente
+            ha.rest("DELETE", lien)
+            return r
+        f = r   # page suivante
+    ha.rest("DELETE", lien)
+    raise Arret("Home Assistant propose plus de pages de réglage que prévu : rien n'a été changé.")
 
 
 def integration(ha, creer):
@@ -218,7 +244,7 @@ def entite(ha, sous_entree):
 def assistant(ha, moteurs, local):
     """L'assistant vocal « Jarvis » de Home Assistant, choisi par défaut. Renvoie les lignes à afficher.
     local : les phrases simples sont traitées tout de suite par Home Assistant, sans OpenAI."""
-    voix = os.environ.get("VOICE", "").lower()
+    voix = (os.environ.get("ASSIST_VOICE") or os.environ.get("VOICE", "")).lower()
     connues = [v["voice_id"] for v in ha.cmd("tts/engine/voices", engine_id=moteurs["tts"], language="fr-FR")["voices"] or []]
     voulu = {"name": NOM, "language": "fr", "conversation_engine": moteurs["conversation"], "conversation_language": "*",
              "stt_engine": moteurs["stt"], "stt_language": "fr-FR", "tts_engine": moteurs["tts"], "tts_language": "fr-FR",
@@ -334,7 +360,7 @@ def etat(ha, version):
     for p in liste["pipelines"]:
         defaut = " (par défaut)" if p["id"] == liste["preferred_pipeline"] else ""
         print(f"  - « {p['name']} »{defaut} : écoute {p['stt_engine'] or '—'}, réponse {p['conversation_engine']}, "
-              f"voix {p['tts_engine'] or '—'}")
+              f"voix {p['tts_engine'] or '—'}" + (f" ({p['tts_voice']})" if p.get("tts_voice") else ""))
     exposes = ha.cmd("homeassistant/expose_entity/list")["exposed_entities"]
     print("Appareils sensibles :")
     for e, nom in sensibles(ha).items():
@@ -346,7 +372,128 @@ def etat(ha, version):
         for s in d["services"] if s.startswith("mobile_app_")) or "aucune")
 
 
-def regler(ha):
+def noter(nom, valeur):
+    """Écrit NOM=valeur dans config.env, à la place de la ligne existante s'il y en a une. Le fichier est d'abord
+    écrit à côté puis mis en place d'un coup : une coupure ne peut pas l'abîmer."""
+    fichier = Path(__file__).with_name("config.env")
+    lignes = fichier.read_text().splitlines()
+    places = [i for i, ligne in enumerate(lignes)
+              if not ligne.lstrip().startswith("#") and ligne.split("=", 1)[0].strip() == nom and "=" in ligne]
+    if places:
+        lignes[places[0]] = f"{nom}={valeur}"
+    else:
+        lignes.append(f"{nom}={valeur}")
+    provisoire = fichier.with_name(".config.env.nouveau")
+    descripteur = os.open(provisoire, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # le fichier contient des clés
+    with os.fdopen(descripteur, "w") as sortie:
+        sortie.write("\n".join(lignes) + "\n")
+        sortie.flush()
+        os.fsync(sortie.fileno())
+    os.chmod(provisoire, fichier.stat().st_mode & 0o777)
+    os.replace(provisoire, fichier)
+    os.environ[nom] = valeur
+
+
+def jarvis(ha):
+    """L'assistant vocal « Jarvis » de Home Assistant et les voix que son moteur propose."""
+    p = next((p for p in ha.cmd("assist_pipeline/pipeline/list")["pipelines"] if p["name"] == NOM), None)
+    if p is None or not p.get("tts_engine"):
+        raise Arret("L'assistant vocal « Jarvis » n'existe pas encore : lancez d'abord  python3 assist_setup.py")
+    voix = [v["voice_id"] for v in ha.cmd("tts/engine/voices", engine_id=p["tts_engine"], language="fr-FR")["voices"] or []]
+    return p, voix
+
+
+def changer_voix(ha, nom):
+    """Sans nom : la liste des voix. Avec un nom : Jarvis parle aussitôt avec cette voix dans l'application
+    Home Assistant (le Jarvis du Pi et celui de la page tablette gardent la leur, VOICE)."""
+    p, connues = jarvis(ha)
+    actuelle = p.get("tts_voice") or (connues[0] if connues else "?")
+    if nom is None:
+        print("Voix de Jarvis dans l'application Home Assistant (indications approximatives : le mieux est d'écouter)")
+        for voix in connues:
+            print(f"  {voix:<8} {VOIX_DECRITES.get(voix, ''):<34}" + ("← en service" if voix == actuelle else ""))
+        print("Pour en essayer une :  python3 assist_setup.py --voix marin   puis dire « Hey Jarvis, bonjour ».")
+        return
+    nom = nom.lower()
+    if nom not in connues:
+        raise Arret(f"Voix inconnue : « {nom} ». Voix possibles : {', '.join(connues)}.")
+    noter("ASSIST_VOICE", nom)   # pour qu'un prochain  python3 assist_setup.py  la garde
+    if p.get("tts_voice") == nom:
+        print(f"= Jarvis parle déjà avec la voix « {nom} ».")
+        return
+    ha.cmd("assist_pipeline/pipeline/update", pipeline_id=p["id"], **{**{c: p.get(c) for c in PIPELINE}, "tts_voice": nom})
+    print(f"✓ Jarvis parle maintenant avec la voix « {nom} » (avant : « {actuelle} »).")
+    print(f"  Pour l'entendre : « Hey Jarvis, bonjour ». Pour revenir :  python3 assist_setup.py --voix {actuelle}")
+
+
+def essai_voix(ha, p):
+    """Temps mis à fabriquer une courte réponse parlée, avec la voix de Jarvis. Rien n'est joué nulle part."""
+    maintenant = datetime.now()
+    # Une phrase jamais dite, pour que Home Assistant la fabrique vraiment au lieu de la ressortir de sa réserve
+    phrase = f"Essai de la voix. Il est {maintenant.hour} heures {maintenant.minute} et {maintenant.second} secondes."
+    options = {"voice": p["tts_voice"]} if p.get("tts_voice") else {}
+    debut = time.monotonic()
+    lien = ha.rest("POST", "/api/tts_get_url", {"engine_id": p["tts_engine"], "message": phrase, "cache": False,
+                                                "language": p.get("tts_language") or "fr-FR", "options": options})
+    son = requests.get(ha.url + lien["path"], headers={"Authorization": "Bearer " + ha.token}, timeout=120)
+    if son.status_code != 200 or len(son.content) < 1000:
+        return None
+    return time.monotonic() - debut
+
+
+def chrono(ha):
+    """Où part le temps : les dernières demandes vocales, étape par étape, puis un essai de la voix. Ne change aucun
+    réglage. Home Assistant ne garde que les dernières demandes faites depuis son dernier démarrage."""
+    p, _ = jarvis(ha)
+    passages = ha.cmd("assist_pipeline/pipeline_debug/list", pipeline_id=p["id"])["pipeline_runs"]
+    if not passages:
+        print("Aucune demande vocale en mémoire : dites deux ou trois fois « Hey Jarvis … », puis relancez cette commande.")
+    else:
+        print("Dernières demandes à Jarvis\n"
+              "  écriture = transformer votre phrase en texte, une fois que vous avez fini de parler\n"
+              "  réponse  = comprendre et agir (« sur place » : sans passer par OpenAI)")
+    for passage in passages[-8:]:
+        evenements = ha.cmd("assist_pipeline/pipeline_debug/get", pipeline_id=p["id"],
+                            pipeline_run_id=passage["pipeline_run_id"])["events"]
+        quand = {e["type"]: datetime.fromisoformat(e["timestamp"]) for e in evenements}
+        quoi = {e["type"]: e.get("data") or {} for e in evenements}
+
+        def duree(debut, fin):
+            return f"{(quand[fin] - quand[debut]).total_seconds():.1f} s" if debut in quand and fin in quand else "—"
+        if "stt-start" not in quand:
+            ecriture = "tapée au clavier"
+        elif "stt-vad-end" in quand:
+            ecriture = "écriture " + duree("stt-vad-end", "stt-end")
+        else:
+            ecriture = "écriture " + duree("stt-start", "stt-end") + " (temps de parole compris)"
+        texte = (quoi.get("stt-end", {}).get("stt_output") or {}).get("text") or quoi.get("intent-start", {}).get("intent_input")
+        ou = "sur place" if quoi.get("intent-end", {}).get("processed_locally") else "par OpenAI"
+        ligne = (f"  {datetime.fromisoformat(passage['timestamp']).astimezone():%H:%M:%S}  « {str(texte or '?').strip()[:60]} »  "
+                 f"{ecriture} · réponse {duree('intent-start', 'intent-end')} ({ou})")
+        if "error" in quoi:
+            ligne += f"  ✗ {quoi['error'].get('code')} : {str(quoi['error'].get('message'))[:80]}"
+        print(ligne)
+    voix = essai_voix(ha, p)
+    print(f"Voix « {p.get('tts_voice') or 'habituelle'} », essai sur une phrase courte : "
+          + (f"{voix:.1f} s" if voix is not None else "essai impossible (Home Assistant n'a pas pu fabriquer la voix)"))
+    print("Entre la fin de votre phrase et le début de la réponse parlée, il s'écoule à peu près : écriture + réponse + voix.")
+
+
+def conversation(consignes, version):
+    """Les réglages de la réponse. Jusqu'à 2026.11 : ceux que Home Assistant recommande. Depuis 2026.12, le modèle
+    recommandé « réfléchit » avant chaque réponse, ce qui se sent à la voix : même modèle, mais sans réflexion et
+    en réponses courtes. ASSIST_REFLEXION=low (ou medium, high) la rétablit ; auto rend les réglages recommandés."""
+    reflexion = (os.environ.get("ASSIST_REFLEXION") or "none").lower()
+    if reflexion not in ("none", "low", "medium", "high", "auto"):
+        raise Arret(f"ASSIST_REFLEXION={reflexion} n'existe pas : mettez none (le plus rapide), low, medium, high ou auto.")
+    if version < (2026, 12) or reflexion == "auto":
+        return "", {"prompt": consignes, "llm_hass_api": ["assist"], "recommended": True}
+    return " (réponses rapides)" if reflexion == "none" else f" (réflexion : {reflexion})", {
+        "prompt": consignes, "llm_hass_api": ["assist"], "recommended": False,
+        "chat_model": "gpt-6-luna", "reasoning_effort": reflexion, "verbosity": "low"}
+
+
+def regler(ha, version):
     entree, creee = integration(ha, creer=True)
     chargee(ha, entree["entry_id"])
     print("✓ Intégration OpenAI ajoutée (clé du config.env acceptée)" if creee else "= Intégration OpenAI déjà en place")
@@ -357,16 +504,22 @@ def regler(ha):
     cal, ligne_agenda = agenda(ha)
     print(ligne_agenda)
     consignes = PROMPT + AUJOURDHUI + (AGENDA_OUI if cal else AGENDA_NON) + (FIN_SUITE if suite else FIN_SIMPLE)
+    rapidite, reponse = conversation(consignes, version)
+    try:
+        vitesse = min(2.0, max(0.5, float(os.environ.get("ASSIST_VITESSE") or 1.0)))
+    except ValueError:
+        raise Arret("ASSIST_VITESSE doit être un nombre, par exemple 1.1")
     voulu = {
-        "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else ""),
-                         {"prompt": consignes, "llm_hass_api": ["assist"], "recommended": True}),
+        "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else "") + rapidite, reponse),
         "stt": (f"Écoute (modèle {modele})", {"prompt": ECOUTE + (f" Pièces : {pieces}." if pieces else ""),
                                                "chat_model": modele}),
-        "tts": ("Voix", {"prompt": VOIX}),
+        "tts": ("Voix" + (f" (débit × {vitesse:g})" if vitesse != 1.0 else ""), {"prompt": VOIX, "tts_speed": vitesse}),
     }
     for genre, (titre, valeurs) in voulu.items():
         change = regler_partie(ha, entree["entry_id"], genre, sous_entrees(ha, entree["entry_id"])[genre], valeurs)
         print(f"✓ {titre} : réglé" if change else f"= {titre} : déjà en place")
+        if change and genre == "tts":   # sinon les phrases déjà dites (« Allumé ») resteraient dans l'ancien style
+            ha.cmd("call_service", domain="tts", service="clear_cache")
     parties = sous_entrees(ha, entree["entry_id"])
     print("\n".join(assistant(ha, {genre: entite(ha, parties[genre]) for genre in voulu}, local=not suite)))
     print(proteger(ha))
@@ -374,9 +527,9 @@ def regler(ha):
 
 
 def main():
-    seulement_etat = sys.argv[1:] == ["--etat"]
-    if sys.argv[1:] and not seulement_etat:
-        sys.exit("Usage : python3 assist_setup.py [--etat]")
+    mode = sys.argv[1] if sys.argv[1:] else None
+    if mode not in (None, "--etat", "--chrono", "--voix") or len(sys.argv) > (3 if mode == "--voix" else 2):
+        sys.exit("Usage : python3 assist_setup.py [--etat | --chrono | --voix [nom]]")
     try:
         load_env()
         with ExitStack() as fermeture:
@@ -386,14 +539,19 @@ def main():
             version = ha.rest("GET", "/api/config")["version"]
             ha.refus = ("Le jeton HA_TOKEN du config.env n'appartient pas à un administrateur de Home Assistant : "
                         "créez-le depuis le profil d'un compte administrateur.")
-            if tuple(int(x) for x in version.split(".")[:2]) < (2026, 3):
+            numero = tuple(int(x) for x in version.split(".")[:2])
+            if numero < (2026, 3):
                 raise Arret(f"Home Assistant {version} est trop ancien : il faut la version 2026.3 ou plus récente "
                             "(c'est elle qui apporte l'écoute et la voix OpenAI).")
-            if seulement_etat:
+            if mode == "--etat":
                 etat(ha, version)
+            elif mode == "--voix":
+                changer_voix(ha, sys.argv[2] if len(sys.argv) > 2 else None)
+            elif mode == "--chrono":
+                chrono(ha)
             else:
                 print(f"✓ Home Assistant {version} joint")
-                regler(ha)
+                regler(ha, numero)
     except (Arret, requests.RequestException, WebSocketException, OSError, TimeoutError) as e:
         message = str(e) if isinstance(e, Arret) else (
             f"Home Assistant ne répond pas à l'adresse {os.environ.get('HA_URL', 'http://127.0.0.1:8123')} "

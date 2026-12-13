@@ -134,6 +134,21 @@ par la voix d'office.
 
 Voir l'état sans rien changer : `cd ~/jarvis/realtime && python3 assist_setup.py --etat`
 
+Changer la voix (effet immédiat, seulement pour « Hey Jarvis » dans l'application ; le Jarvis du Pi et la page
+« Jarvis sur la tablette » gardent la leur) :
+
+```bash
+cd ~/jarvis/realtime && python3 assist_setup.py --voix          # la liste des voix
+cd ~/jarvis/realtime && python3 assist_setup.py --voix marin    # en essayer une, puis dire « Hey Jarvis, bonjour »
+```
+
+Voir où part le temps entre la fin de la phrase et la réponse (ne change aucun réglage ; fait fabriquer une courte
+phrase d'essai à OpenAI, qui n'est jouée nulle part) : `cd ~/jarvis/realtime && python3 assist_setup.py --chrono`
+
+Depuis Home Assistant 2026.12, le modèle d'OpenAI « réfléchit » avant chaque réponse : le script règle Jarvis sur des
+réponses rapides et courtes (sans réflexion). Le débit de la voix et la réflexion se règlent par `ASSIST_VITESSE` et
+`ASSIST_REFLEXION` dans `config.env` (voir `config.env.example`), puis `python3 assist_setup.py`.
+
 ### 2. Sur la tablette, dans l'application Home Assistant
 
 1. **Paramètres → Application compagnon → Assist pour Android**.
