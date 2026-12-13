@@ -146,8 +146,13 @@ Voir où part le temps entre la fin de la phrase et la réponse (ne change aucun
 phrase d'essai à OpenAI, qui n'est jouée nulle part) : `cd ~/jarvis/realtime && python3 assist_setup.py --chrono`
 
 Depuis Home Assistant 2026.12, le modèle d'OpenAI « réfléchit » avant chaque réponse : le script règle Jarvis sur des
-réponses rapides et courtes (sans réflexion). Le débit de la voix et la réflexion se règlent par `ASSIST_VITESSE` et
-`ASSIST_REFLEXION` dans `config.env` (voir `config.env.example`), puis `python3 assist_setup.py`.
+réponses rapides et courtes (sans réflexion), et affiche ce qu'il remplace. Le débit de la voix et la réflexion se
+règlent par `ASSIST_VITESSE` et `ASSIST_REFLEXION` dans `config.env` (voir `config.env.example`), puis
+`python3 assist_setup.py`. Si Jarvis répond par une erreur après ce réglage, revenir aux réglages d'origine :
+
+```bash
+cd ~/jarvis/realtime && printf '\nASSIST_REFLEXION=auto\n' >> config.env && python3 assist_setup.py
+```
 
 ### 2. Sur la tablette, dans l'application Home Assistant
 

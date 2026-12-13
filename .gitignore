@@ -1,4 +1,5 @@
 config.env
+.config.env.nouveau
 __pycache__/
 *.pyc
 www/

@@ -74,6 +74,20 @@ VOIX_DECRITES = {
 PIPELINE = ("name", "language", "conversation_engine", "conversation_language", "stt_engine", "stt_language", "tts_engine",
             "tts_language", "tts_voice", "wake_word_entity", "wake_word_id", "prefer_local_intents")
 ECOUTE = "Commandes vocales en français adressées à l'assistant de la maison, Jarvis."
+# Les réglages de Home Assistant, dits en français dans ce que le script affiche
+NOMS = {"prompt": "consignes", "recommended": "réglages d'origine de Home Assistant", "chat_model": "modèle",
+        "reasoning_effort": "réflexion", "verbosity": "longueur des réponses", "tts_speed": "débit",
+        "llm_hass_api": "accès à la maison"}
+# Ce qui peut arrêter une demande vocale (codes de Home Assistant), pour --chrono
+ARRETS = {
+    "duplicate_wake_up_detected": "un autre appareil a entendu « Hey Jarvis » au même moment et a pris la demande (normal)",
+    "wake-word-timeout": "personne n'a parlé",
+    "stt-no-text-recognized": "rien compris (silence ou bruit)",
+    "stt-stream-failed": "la phrase n'a pas pu être mise en texte (OpenAI n'a pas répondu ?)",
+    "intent-failed": "la réponse a échoué (OpenAI n'a pas répondu ?)",
+    "tts-failed": "la voix n'a pas pu être fabriquée",
+    "timeout": "trop long, abandonné",
+}
 CLE_REFUSEE = {
     "invalid_auth": "OpenAI refuse la clé OPENAI_API_KEY du config.env.",
     "cannot_connect": "Home Assistant n'arrive pas à joindre OpenAI (connexion Internet ?).",
@@ -147,33 +161,83 @@ class HA:
         return m["result"]
 
 
-def formulaire(ha, base, ouverture, voulu, comparer=True):
+def dire(valeur):
+    return {True: "oui", False: "non", None: "—"}.get(valeur, valeur) if isinstance(valeur, (bool, type(None))) else str(valeur)
+
+
+def proposes(champ):
+    """Les valeurs qu'une liste déroulante de Home Assistant accepte (None : champ libre, ou liste à choix multiples)."""
+    liste = (champ.get("selector") or {}).get("select") or {}
+    if liste.get("multiple") or not liste.get("options"):
+        return None
+    return [o["value"] if isinstance(o, dict) else o for o in liste["options"]]
+
+
+def fermer(ha, lien):
+    """Referme un formulaire de Home Assistant pour ne rien laisser en attente."""
+    try:
+        ha.rest("DELETE", lien)
+    except (Arret, requests.RequestException):
+        pass
+
+
+def formulaire(ha, base, ouverture, voulu, comparer=True, bilan=None):
     """Ouvre un formulaire de réglage de Home Assistant et y met les valeurs voulues, sans toucher aux autres, page
-    après page (les réglages fins du modèle sont sur une seconde page). Une valeur que cette version de Home
-    Assistant ne propose pas est laissée de côté. Renvoie None si tout y était déjà : le formulaire est alors
-    refermé sans rien changer."""
+    après page (les réglages fins du modèle sont sur une seconde page). Une valeur que Home Assistant ne propose pas
+    est laissée de côté. Renvoie None si tout y était déjà : le formulaire est alors refermé sans rien changer.
+    bilan (liste) reçoit une ligne par valeur remplacée ou laissée de côté."""
     f = ha.rest("POST", base, ouverture)
     if f.get("type") != "form":
         raise Arret(f"Home Assistant n'a pas ouvert le réglage attendu ({f.get('reason') or f.get('type')}).")
     lien = f"{base}/{f['flow_id']}"
-    change = not comparer
+    change, vus, remplaces, ecartes = not comparer, set(), [], []
+    resultat = "trop de pages"
     for _ in range(4):
-        actuel = {c["name"]: c.get("description", {}).get("suggested_value", c.get("default")) for c in f["data_schema"]}
-        ici = {k: v for k, v in voulu.items() if k in actuel}
-        change = change or any(actuel.get(k) != v for k, v in ici.items())
+        champs = {c["name"]: c for c in f["data_schema"]}
+        actuel = {n: c.get("description", {}).get("suggested_value", c.get("default")) for n, c in champs.items()}
+        ici = {}
+        for k, v in voulu.items():
+            if k not in champs:
+                continue
+            vus.add(k)
+            choix = proposes(champs[k])
+            if choix is not None and v not in choix:
+                ecartes.append(f"{NOMS.get(k, k)} « {v} » : pas dans les choix de Home Assistant ({', '.join(map(str, choix))}), "
+                               f"laissé sur « {dire(actuel.get(k))} »")
+                continue
+            ici[k] = v
+            if actuel.get(k) != v:
+                change = True
+                remplaces.append(NOMS[k] if k == "prompt" else f"{NOMS.get(k, k)} : {dire(actuel.get(k))} → {dire(v)}")
         envoi = {**{k: v for k, v in actuel.items() if v is not None}, **ici}
         if not change and envoi.get("recommended") is not False:   # rien à changer, et pas de seconde page à regarder
-            ha.rest("DELETE", lien)
-            return None
-        r = ha.rest("POST", lien, envoi)
+            resultat = None
+            break
+        try:
+            r = ha.rest("POST", lien, envoi)
+        except (Arret, requests.RequestException) as e:
+            fermer(ha, lien)
+            if isinstance(e, Arret) and str(e) == ha.refus:
+                raise
+            raise Arret(f"Home Assistant n'a pas accepté ce réglage ; il est resté comme avant. Détail : {e}")
         if r.get("type") != "form":
-            return r
+            resultat = r
+            break
         if r.get("errors") or r.get("step_id") == f.get("step_id"):   # refusé : on referme pour ne rien laisser en attente
-            ha.rest("DELETE", lien)
+            fermer(ha, lien)
             return r
         f = r   # page suivante
-    ha.rest("DELETE", lien)
-    raise Arret("Home Assistant propose plus de pages de réglage que prévu : rien n'a été changé.")
+    if resultat is None or resultat == "trop de pages":
+        fermer(ha, lien)
+    if resultat == "trop de pages":
+        raise Arret("Home Assistant propose plus de pages de réglage que prévu : rien n'a été changé.")
+    if bilan is not None:
+        if resultat is not None and comparer:
+            bilan.extend(remplaces)
+        bilan.extend(ecartes)
+        bilan.extend(f"{NOMS.get(k, k)} : Home Assistant ne propose pas ce réglage ici, laissé de côté"
+                     for k in voulu if k not in vus)
+    return resultat
 
 
 def integration(ha, creer):
@@ -217,18 +281,22 @@ def sous_entrees(ha, entry_id):
 
 
 def regler_partie(ha, entry_id, genre, existante, voulu):
-    """Met les réglages de Jarvis dans une partie de l'intégration OpenAI. Renvoie True si quelque chose a changé."""
+    """Met les réglages de Jarvis dans une partie de l'intégration OpenAI. Renvoie (True si quelque chose a changé,
+    les lignes à afficher : valeurs remplacées ou laissées de côté)."""
+    bilan = []
     if existante:
-        r = formulaire(ha, SOUS_FLOW, {"handler": [entry_id, genre], "subentry_id": existante["subentry_id"]}, voulu)
+        r = formulaire(ha, SOUS_FLOW, {"handler": [entry_id, genre], "subentry_id": existante["subentry_id"]}, voulu, bilan=bilan)
     else:
-        r = formulaire(ha, SOUS_FLOW, {"handler": [entry_id, genre]}, {"name": NOM, **voulu}, comparer=False)
+        r = formulaire(ha, SOUS_FLOW, {"handler": [entry_id, genre]}, {"name": NOM, **voulu}, comparer=False, bilan=bilan)
     if r is None:
-        return False
+        return False, bilan
     if r.get("type") not in ("abort", "create_entry") or r.get("reason", "reconfigure_successful") != "reconfigure_successful":
         raise Arret(f"Home Assistant a refusé le réglage « {genre} » : "
                     + json.dumps(r.get("errors") or r.get("reason") or r.get("type"), ensure_ascii=False))
+    if genre == "tts":   # sinon les phrases déjà dites (« Allumé ») resteraient dans l'ancien style
+        ha.cmd("call_service", domain="tts", service="clear_cache")
     chargee(ha, entry_id)
-    return True
+    return True, bilan
 
 
 def entite(ha, sous_entree):
@@ -374,40 +442,62 @@ def etat(ha, version):
 
 def noter(nom, valeur):
     """Écrit NOM=valeur dans config.env, à la place de la ligne existante s'il y en a une. Le fichier est d'abord
-    écrit à côté puis mis en place d'un coup : une coupure ne peut pas l'abîmer."""
-    fichier = Path(__file__).with_name("config.env")
-    lignes = fichier.read_text().splitlines()
-    places = [i for i, ligne in enumerate(lignes)
-              if not ligne.lstrip().startswith("#") and ligne.split("=", 1)[0].strip() == nom and "=" in ligne]
-    if places:
-        lignes[places[0]] = f"{nom}={valeur}"
-    else:
-        lignes.append(f"{nom}={valeur}")
+    écrit à côté puis mis en place d'un coup : une coupure ne peut pas l'abîmer. Il garde ses droits et son propriétaire."""
+    fichier = Path(__file__).with_name("config.env").resolve()   # si c'est un lien, c'est le vrai fichier qu'on écrit
     provisoire = fichier.with_name(".config.env.nouveau")
-    descripteur = os.open(provisoire, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # le fichier contient des clés
-    with os.fdopen(descripteur, "w") as sortie:
-        sortie.write("\n".join(lignes) + "\n")
-        sortie.flush()
-        os.fsync(sortie.fileno())
-    os.chmod(provisoire, fichier.stat().st_mode & 0o777)
-    os.replace(provisoire, fichier)
+    try:
+        lignes = fichier.read_text().splitlines()
+        places = [i for i, ligne in enumerate(lignes)
+                  if "=" in ligne and not ligne.lstrip().startswith("#") and ligne.split("=", 1)[0].strip() == nom]
+        if places:
+            lignes[places[0]] = f"{nom}={valeur}"
+        else:
+            lignes.append(f"{nom}={valeur}")
+        avant = fichier.stat()
+        descripteur = os.open(provisoire, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # le fichier contient des clés
+        with os.fdopen(descripteur, "w") as sortie:
+            sortie.write("\n".join(lignes) + "\n")
+            sortie.flush()
+            os.fsync(sortie.fileno())
+        os.chmod(provisoire, avant.st_mode & 0o777)
+        if (avant.st_uid, avant.st_gid) != (os.geteuid(), os.getegid()):   # lancé avec sudo : le fichier reste à son propriétaire
+            os.chown(provisoire, avant.st_uid, avant.st_gid)
+        os.replace(provisoire, fichier)
+    except OSError as e:
+        raise Arret(f"Impossible d'écrire dans {fichier} ({e.strerror or type(e).__name__}) : rien n'a été changé. "
+                    "Vérifiez que ce fichier vous appartient :  ls -l config.env")
+    finally:
+        try:
+            provisoire.unlink(missing_ok=True)   # n'existe plus si tout s'est bien passé
+        except OSError:
+            pass
     os.environ[nom] = valeur
 
 
 def jarvis(ha):
-    """L'assistant vocal « Jarvis » de Home Assistant et les voix que son moteur propose."""
+    """L'assistant vocal « Jarvis » de Home Assistant."""
     p = next((p for p in ha.cmd("assist_pipeline/pipeline/list")["pipelines"] if p["name"] == NOM), None)
     if p is None or not p.get("tts_engine"):
-        raise Arret("L'assistant vocal « Jarvis » n'existe pas encore : lancez d'abord  python3 assist_setup.py")
-    voix = [v["voice_id"] for v in ha.cmd("tts/engine/voices", engine_id=p["tts_engine"], language="fr-FR")["voices"] or []]
-    return p, voix
+        raise Arret("L'assistant vocal « Jarvis » n'est pas encore réglé : lancez d'abord  python3 assist_setup.py")
+    return p
 
 
 def changer_voix(ha, nom):
     """Sans nom : la liste des voix. Avec un nom : Jarvis parle aussitôt avec cette voix dans l'application
     Home Assistant (le Jarvis du Pi et celui de la page tablette gardent la leur, VOICE)."""
-    p, connues = jarvis(ha)
-    actuelle = p.get("tts_voice") or (connues[0] if connues else "?")
+    p = jarvis(ha)
+    try:
+        connues = [v["voice_id"] for v in ha.cmd("tts/engine/voices", engine_id=p["tts_engine"],
+                                                 language=p.get("tts_language") or "fr-FR")["voices"] or []]
+    except Arret as e:
+        if str(e) == ha.refus:
+            raise
+        raise Arret("La voix de Jarvis n'est pas disponible pour l'instant : l'intégration OpenAI de Home Assistant ne "
+                    "répond pas. Réessayez dans une minute ; si cela dure :  python3 assist_setup.py")
+    if not connues:
+        raise Arret(f"Le moteur de voix de l'assistant « Jarvis » ({p['tts_engine']}) ne propose pas de choix de voix. "
+                    "Pour remettre la voix OpenAI :  python3 assist_setup.py")
+    actuelle = p.get("tts_voice") or connues[0]
     if nom is None:
         print("Voix de Jarvis dans l'application Home Assistant (indications approximatives : le mieux est d'écouter)")
         for voix in connues:
@@ -433,9 +523,12 @@ def essai_voix(ha, p):
     phrase = f"Essai de la voix. Il est {maintenant.hour} heures {maintenant.minute} et {maintenant.second} secondes."
     options = {"voice": p["tts_voice"]} if p.get("tts_voice") else {}
     debut = time.monotonic()
-    lien = ha.rest("POST", "/api/tts_get_url", {"engine_id": p["tts_engine"], "message": phrase, "cache": False,
-                                                "language": p.get("tts_language") or "fr-FR", "options": options})
-    son = requests.get(ha.url + lien["path"], headers={"Authorization": "Bearer " + ha.token}, timeout=120)
+    try:
+        lien = ha.rest("POST", "/api/tts_get_url", {"engine_id": p["tts_engine"], "message": phrase, "cache": False,
+                                                    "language": p.get("tts_language") or "fr-FR", "options": options})
+        son = requests.get(ha.url + lien["path"], headers={"Authorization": "Bearer " + ha.token}, timeout=120)
+    except (Arret, requests.RequestException, KeyError):
+        return None
     if son.status_code != 200 or len(son.content) < 1000:
         return None
     return time.monotonic() - debut
@@ -444,13 +537,13 @@ def essai_voix(ha, p):
 def chrono(ha):
     """Où part le temps : les dernières demandes vocales, étape par étape, puis un essai de la voix. Ne change aucun
     réglage. Home Assistant ne garde que les dernières demandes faites depuis son dernier démarrage."""
-    p, _ = jarvis(ha)
+    p = jarvis(ha)
     passages = ha.cmd("assist_pipeline/pipeline_debug/list", pipeline_id=p["id"])["pipeline_runs"]
     if not passages:
         print("Aucune demande vocale en mémoire : dites deux ou trois fois « Hey Jarvis … », puis relancez cette commande.")
     else:
         print("Dernières demandes à Jarvis\n"
-              "  écriture = transformer votre phrase en texte, une fois que vous avez fini de parler\n"
+              "  écriture = mettre votre phrase en texte, une fois la fin de la phrase repérée\n"
               "  réponse  = comprendre et agir (« sur place » : sans passer par OpenAI)")
     for passage in passages[-8:]:
         evenements = ha.cmd("assist_pipeline/pipeline_debug/get", pipeline_id=p["id"],
@@ -459,41 +552,56 @@ def chrono(ha):
         quoi = {e["type"]: e.get("data") or {} for e in evenements}
 
         def duree(debut, fin):
-            return f"{(quand[fin] - quand[debut]).total_seconds():.1f} s" if debut in quand and fin in quand else "—"
-        if "stt-start" not in quand:
-            ecriture = "tapée au clavier"
-        elif "stt-vad-end" in quand:
-            ecriture = "écriture " + duree("stt-vad-end", "stt-end")
-        else:
-            ecriture = "écriture " + duree("stt-start", "stt-end") + " (temps de parole compris)"
-        texte = (quoi.get("stt-end", {}).get("stt_output") or {}).get("text") or quoi.get("intent-start", {}).get("intent_input")
-        ou = "sur place" if quoi.get("intent-end", {}).get("processed_locally") else "par OpenAI"
-        ligne = (f"  {datetime.fromisoformat(passage['timestamp']).astimezone():%H:%M:%S}  « {str(texte or '?').strip()[:60]} »  "
-                 f"{ecriture} · réponse {duree('intent-start', 'intent-end')} ({ou})")
+            return f"{(quand[fin] - quand[debut]).total_seconds():.1f} s"
+        parlee = (quoi.get("run-start", {}).get("runner_data") or {}).get("stt_binary_handler_id") is not None
+        etapes = []
+        if not parlee:
+            etapes.append("tapée au clavier")
+        elif "stt-end" in quand and "stt-vad-end" in quand:
+            etapes.append("écriture " + duree("stt-vad-end", "stt-end"))
+        elif "stt-end" in quand and "stt-start" in quand:
+            etapes.append("écriture " + duree("stt-start", "stt-end") + " (temps de parole compris)")
+        reponse = (quoi.get("intent-end", {}).get("intent_output") or {}).get("response") or {}
+        if "intent-end" in quand and "intent-start" in quand:
+            ou = "sur place" if quoi["intent-end"].get("processed_locally") else "par OpenAI"
+            etapes.append(f"réponse {duree('intent-start', 'intent-end')} ({ou})")
+        if reponse.get("response_type") == "error":
+            parole = ((reponse.get("speech") or {}).get("plain") or {}).get("speech") or "sans précision"
+            etapes.append(f"✗ la réponse a échoué : {str(parole)[:80]}")
         if "error" in quoi:
-            ligne += f"  ✗ {quoi['error'].get('code')} : {str(quoi['error'].get('message'))[:80]}"
-        print(ligne)
+            code = quoi["error"].get("code")
+            etapes.append("✗ " + ARRETS.get(code, f"{code} : {str(quoi['error'].get('message'))[:80]}"))
+        texte = (quoi.get("stt-end", {}).get("stt_output") or {}).get("text") or quoi.get("intent-start", {}).get("intent_input")
+        print(f"  {datetime.fromisoformat(passage['timestamp']).astimezone():%H:%M:%S}  "
+              f"« {str(texte or '…').strip()[:60]} »  " + " · ".join(etapes or ["interrompue"]))
     voix = essai_voix(ha, p)
     print(f"Voix « {p.get('tts_voice') or 'habituelle'} », essai sur une phrase courte : "
           + (f"{voix:.1f} s" if voix is not None else "essai impossible (Home Assistant n'a pas pu fabriquer la voix)"))
-    print("Entre la fin de votre phrase et le début de la réponse parlée, il s'écoule à peu près : écriture + réponse + voix.")
+    print("Entre la fin de votre phrase et le début de la réponse parlée, il s'écoule à peu près : 1 s (le temps que\n"
+          "Home Assistant soit sûr que vous avez fini de parler) + écriture + réponse + voix.")
 
 
 def conversation(consignes, version):
     """Les réglages de la réponse. Jusqu'à 2026.11 : ceux que Home Assistant recommande. Depuis 2026.12, le modèle
-    recommandé « réfléchit » avant chaque réponse, ce qui se sent à la voix : même modèle, mais sans réflexion et
-    en réponses courtes. ASSIST_REFLEXION=low (ou medium, high) la rétablit ; auto rend les réglages recommandés."""
-    reflexion = (os.environ.get("ASSIST_REFLEXION") or "none").lower()
-    if reflexion not in ("none", "low", "medium", "high", "auto"):
-        raise Arret(f"ASSIST_REFLEXION={reflexion} n'existe pas : mettez none (le plus rapide), low, medium, high ou auto.")
+    recommandé « réfléchit » avant chaque réponse, ce qui se sent à la voix : même modèle (ou celui choisi à la main
+    dans Home Assistant), mais sans réflexion et en réponses courtes. ASSIST_REFLEXION=low (ou medium, high) la
+    rétablit ; auto rend les réglages d'origine de Home Assistant."""
+    reflexion = (os.environ.get("ASSIST_REFLEXION") or "none").strip().lower()
     if version < (2026, 12) or reflexion == "auto":
         return "", {"prompt": consignes, "llm_hass_api": ["assist"], "recommended": True}
     return " (réponses rapides)" if reflexion == "none" else f" (réflexion : {reflexion})", {
         "prompt": consignes, "llm_hass_api": ["assist"], "recommended": False,
-        "chat_model": "gpt-6-luna", "reasoning_effort": reflexion, "verbosity": "low"}
+        "reasoning_effort": reflexion, "verbosity": "low"}
 
 
 def regler(ha, version):
+    # Avant de toucher à quoi que ce soit : une faute de frappe dans config.env ne doit rien laisser à moitié fait
+    vitesse = (os.environ.get("ASSIST_VITESSE") or "").strip().replace(",", ".")
+    try:
+        vitesse = min(2.0, max(0.5, float(vitesse))) if vitesse else None
+    except ValueError:
+        raise Arret(f"ASSIST_VITESSE={vitesse} dans config.env : il faut un nombre, par exemple 1.1")
+    print(proteger(ha))   # en premier : quoi qu'il arrive ensuite, le garage et les serrures sont hors de portée de la voix
     entree, creee = integration(ha, creer=True)
     chargee(ha, entree["entry_id"])
     print("✓ Intégration OpenAI ajoutée (clé du config.env acceptée)" if creee else "= Intégration OpenAI déjà en place")
@@ -505,24 +613,23 @@ def regler(ha, version):
     print(ligne_agenda)
     consignes = PROMPT + AUJOURDHUI + (AGENDA_OUI if cal else AGENDA_NON) + (FIN_SUITE if suite else FIN_SIMPLE)
     rapidite, reponse = conversation(consignes, version)
-    try:
-        vitesse = min(2.0, max(0.5, float(os.environ.get("ASSIST_VITESSE") or 1.0)))
-    except ValueError:
-        raise Arret("ASSIST_VITESSE doit être un nombre, par exemple 1.1")
+    # Sans ASSIST_VITESSE, le débit n'est pas touché (celui de Home Assistant, ou celui réglé à la main)
+    voix = {"prompt": VOIX, **({"tts_speed": vitesse} if vitesse else {})}
     voulu = {
         "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else "") + rapidite, reponse),
         "stt": (f"Écoute (modèle {modele})", {"prompt": ECOUTE + (f" Pièces : {pieces}." if pieces else ""),
                                                "chat_model": modele}),
-        "tts": ("Voix" + (f" (débit × {vitesse:g})" if vitesse != 1.0 else ""), {"prompt": VOIX, "tts_speed": vitesse}),
+        "tts": ("Voix" + (f" (débit × {vitesse:g})" if vitesse else ""), voix),
     }
     for genre, (titre, valeurs) in voulu.items():
-        change = regler_partie(ha, entree["entry_id"], genre, sous_entrees(ha, entree["entry_id"])[genre], valeurs)
+        change, bilan = regler_partie(ha, entree["entry_id"], genre, sous_entrees(ha, entree["entry_id"])[genre], valeurs)
+        if any("laissé" in ligne for ligne in bilan):   # une valeur n'a pas été prise : le titre ne doit pas l'annoncer
+            titre = titre.split(" (")[0]
         print(f"✓ {titre} : réglé" if change else f"= {titre} : déjà en place")
-        if change and genre == "tts":   # sinon les phrases déjà dites (« Allumé ») resteraient dans l'ancien style
-            ha.cmd("call_service", domain="tts", service="clear_cache")
+        for ligne in bilan:
+            print(f"    {ligne}")
     parties = sous_entrees(ha, entree["entry_id"])
     print("\n".join(assistant(ha, {genre: entite(ha, parties[genre]) for genre in voulu}, local=not suite)))
-    print(proteger(ha))
     print(TABLETTE)
 
 
