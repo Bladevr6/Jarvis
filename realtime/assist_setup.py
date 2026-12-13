@@ -83,11 +83,14 @@ ARRETS = {
     "duplicate_wake_up_detected": "un autre appareil a entendu « Hey Jarvis » au même moment et a pris la demande (normal)",
     "wake-word-timeout": "personne n'a parlé",
     "stt-no-text-recognized": "rien compris (silence ou bruit)",
-    "stt-stream-failed": "la phrase n'a pas pu être mise en texte (OpenAI n'a pas répondu ?)",
+    "stt-stream-failed": "rien d'audible, ou OpenAI n'a pas répondu",
     "intent-failed": "la réponse a échoué (OpenAI n'a pas répondu ?)",
     "tts-failed": "la voix n'a pas pu être fabriquée",
     "timeout": "trop long, abandonné",
 }
+# Les raisons que l'intégration OpenAI de Home Assistant donne en anglais
+RAISONS = {"Rate limited or insufficient funds": "quota ou crédit OpenAI épuisé",
+           "Error talking to OpenAI": "OpenAI n'a pas répondu"}
 CLE_REFUSEE = {
     "invalid_auth": "OpenAI refuse la clé OPENAI_API_KEY du config.env.",
     "cannot_connect": "Home Assistant n'arrive pas à joindre OpenAI (connexion Internet ?).",
@@ -201,6 +204,8 @@ def formulaire(ha, base, ouverture, voulu, comparer=True, bilan=None):
                 continue
             vus.add(k)
             choix = proposes(champs[k])
+            if isinstance(v, tuple):   # plusieurs valeurs possibles, par ordre de préférence : la première proposée
+                v = next((x for x in v if choix is None or x in choix), v[0])
             if choix is not None and v not in choix:
                 ecartes.append(f"{NOMS.get(k, k)} « {v} » : pas dans les choix de Home Assistant ({', '.join(map(str, choix))}), "
                                f"laissé sur « {dire(actuel.get(k))} »")
@@ -282,7 +287,8 @@ def sous_entrees(ha, entry_id):
 
 def regler_partie(ha, entry_id, genre, existante, voulu):
     """Met les réglages de Jarvis dans une partie de l'intégration OpenAI. Renvoie (True si quelque chose a changé,
-    les lignes à afficher : valeurs remplacées ou laissées de côté)."""
+    les lignes à afficher : valeurs remplacées ou laissées de côté). Après un changement, l'intégration redémarre :
+    à l'appelant de l'attendre (chargee)."""
     bilan = []
     if existante:
         r = formulaire(ha, SOUS_FLOW, {"handler": [entry_id, genre], "subentry_id": existante["subentry_id"]}, voulu, bilan=bilan)
@@ -295,7 +301,6 @@ def regler_partie(ha, entry_id, genre, existante, voulu):
                     + json.dumps(r.get("errors") or r.get("reason") or r.get("type"), ensure_ascii=False))
     if genre == "tts":   # sinon les phrases déjà dites (« Allumé ») resteraient dans l'ancien style
         ha.cmd("call_service", domain="tts", service="clear_cache")
-    chargee(ha, entry_id)
     return True, bilan
 
 
@@ -460,8 +465,15 @@ def noter(nom, valeur):
             sortie.flush()
             os.fsync(sortie.fileno())
         os.chmod(provisoire, avant.st_mode & 0o777)
-        if (avant.st_uid, avant.st_gid) != (os.geteuid(), os.getegid()):   # lancé avec sudo : le fichier reste à son propriétaire
+        if os.geteuid() == 0:   # lancé avec sudo : le fichier reste à son propriétaire
             os.chown(provisoire, avant.st_uid, avant.st_gid)
+        elif avant.st_uid != os.geteuid():
+            raise PermissionError(1, "le fichier appartient à un autre compte")
+        elif avant.st_gid != os.getegid():
+            try:
+                os.chown(provisoire, -1, avant.st_gid)
+            except OSError:
+                pass   # groupe dont ce compte n'est pas membre : le fichier prend le groupe du compte
         os.replace(provisoire, fichier)
     except OSError as e:
         raise Arret(f"Impossible d'écrire dans {fichier} ({e.strerror or type(e).__name__}) : rien n'a été changé. "
@@ -567,13 +579,13 @@ def chrono(ha):
             etapes.append(f"réponse {duree('intent-start', 'intent-end')} ({ou})")
         if reponse.get("response_type") == "error":
             parole = ((reponse.get("speech") or {}).get("plain") or {}).get("speech") or "sans précision"
-            etapes.append(f"✗ la réponse a échoué : {str(parole)[:80]}")
+            etapes.append(f"✗ la réponse a échoué : {RAISONS.get(str(parole).strip(), str(parole)[:80])}")
         if "error" in quoi:
             code = quoi["error"].get("code")
             etapes.append("✗ " + ARRETS.get(code, f"{code} : {str(quoi['error'].get('message'))[:80]}"))
         texte = (quoi.get("stt-end", {}).get("stt_output") or {}).get("text") or quoi.get("intent-start", {}).get("intent_input")
         print(f"  {datetime.fromisoformat(passage['timestamp']).astimezone():%H:%M:%S}  "
-              f"« {str(texte or '…').strip()[:60]} »  " + " · ".join(etapes or ["interrompue"]))
+              f"« {str(texte or '').strip()[:60] or '…'} »  " + " · ".join(etapes or ["interrompue"]))
     voix = essai_voix(ha, p)
     print(f"Voix « {p.get('tts_voice') or 'habituelle'} », essai sur une phrase courte : "
           + (f"{voix:.1f} s" if voix is not None else "essai impossible (Home Assistant n'a pas pu fabriquer la voix)"))
@@ -586,12 +598,13 @@ def conversation(consignes, version):
     recommandé « réfléchit » avant chaque réponse, ce qui se sent à la voix : même modèle (ou celui choisi à la main
     dans Home Assistant), mais sans réflexion et en réponses courtes. ASSIST_REFLEXION=low (ou medium, high) la
     rétablit ; auto rend les réglages d'origine de Home Assistant."""
-    reflexion = (os.environ.get("ASSIST_REFLEXION") or "none").strip().lower()
+    reflexion = (os.environ.get("ASSIST_REFLEXION") or "").strip().lower()
     if version < (2026, 12) or reflexion == "auto":
         return "", {"prompt": consignes, "llm_hass_api": ["assist"], "recommended": True}
-    return " (réponses rapides)" if reflexion == "none" else f" (réflexion : {reflexion})", {
+    # Sans ASSIST_REFLEXION : le moins de réflexion que le modèle propose (« none », sinon « minimal », sinon « low »)
+    return " (réponses rapides)" if reflexion in ("", "none") else f" (réflexion : {reflexion})", {
         "prompt": consignes, "llm_hass_api": ["assist"], "recommended": False,
-        "reasoning_effort": reflexion, "verbosity": "low"}
+        "reasoning_effort": reflexion or ("none", "minimal", "low"), "verbosity": "low"}
 
 
 def regler(ha, version):
@@ -615,19 +628,23 @@ def regler(ha, version):
     rapidite, reponse = conversation(consignes, version)
     # Sans ASSIST_VITESSE, le débit n'est pas touché (celui de Home Assistant, ou celui réglé à la main)
     voix = {"prompt": VOIX, **({"tts_speed": vitesse} if vitesse else {})}
+    # Par partie : le titre, ce qu'il annonce en plus (et le réglage dont cela dépend), les valeurs
     voulu = {
-        "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else "") + rapidite, reponse),
-        "stt": (f"Écoute (modèle {modele})", {"prompt": ECOUTE + (f" Pièces : {pieces}." if pieces else ""),
-                                               "chat_model": modele}),
-        "tts": ("Voix" + (f" (débit × {vitesse:g})" if vitesse else ""), voix),
+        "conversation": ("Consignes de Jarvis" + (" (avec « Autre chose ? »)" if suite else ""), rapidite,
+                         "reasoning_effort", reponse),
+        "stt": (f"Écoute (modèle {modele})", "", None, {"prompt": ECOUTE + (f" Pièces : {pieces}." if pieces else ""),
+                                                        "chat_model": modele}),
+        "tts": ("Voix", f" (débit × {vitesse:g})" if vitesse else "", "tts_speed", voix),
     }
-    for genre, (titre, valeurs) in voulu.items():
+    for genre, (titre, en_plus, cle, valeurs) in voulu.items():
         change, bilan = regler_partie(ha, entree["entry_id"], genre, sous_entrees(ha, entree["entry_id"])[genre], valeurs)
-        if any("laissé" in ligne for ligne in bilan):   # une valeur n'a pas été prise : le titre ne doit pas l'annoncer
-            titre = titre.split(" (")[0]
+        if not any(ligne.startswith(NOMS.get(cle, " ")) and "laissé" in ligne for ligne in bilan):
+            titre += en_plus   # annoncé seulement si la valeur a bien été prise
         print(f"✓ {titre} : réglé" if change else f"= {titre} : déjà en place")
         for ligne in bilan:
             print(f"    {ligne}")
+        if change:
+            chargee(ha, entree["entry_id"])
     parties = sous_entrees(ha, entree["entry_id"])
     print("\n".join(assistant(ha, {genre: entite(ha, parties[genre]) for genre in voulu}, local=not suite)))
     print(TABLETTE)

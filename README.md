@@ -151,7 +151,7 @@ règlent par `ASSIST_VITESSE` et `ASSIST_REFLEXION` dans `config.env` (voir `con
 `python3 assist_setup.py`. Si Jarvis répond par une erreur après ce réglage, revenir aux réglages d'origine :
 
 ```bash
-cd ~/jarvis/realtime && printf '\nASSIST_REFLEXION=auto\n' >> config.env && python3 assist_setup.py
+cd ~/jarvis/realtime && sed -i '/^ASSIST_REFLEXION=/d' config.env && printf '\nASSIST_REFLEXION=auto\n' >> config.env && python3 assist_setup.py
 ```
 
 ### 2. Sur la tablette, dans l'application Home Assistant
